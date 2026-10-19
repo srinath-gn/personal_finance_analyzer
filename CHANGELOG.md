@@ -1,5 +1,28 @@
 # Changelog
 
+Notable changes to this project are documented here.
+
+## [1.1.1] - 2026-10-19
+
+### Added
+- Public category definitions and reusable merchant keywords in `rules/default_categories.json`.
+- Optional local merchant overrides in `rules/private_categories.json`, excluded from version control.
+- A safe private-rules template in `rules/private_categories.example.json`.
+- A dedicated `categorizer.py` module for rule loading, validation, and transaction classification.
+- Direction-aware rules for income, expenses, and transactions matching either direction.
+- Classification audit fields in `final_report.csv`: `Matched_By`, `Matched_Keyword`, and `Is_Neutral`.
+- Rule validation before PDF processing, including checks for required fields, duplicate public keywords, and unknown private-rule categories.
+- Tests covering the configurable categorization workflow.
+
+### Changed
+- Replaced hard-coded category keyword lists with external JSON configuration.
+- Private merchant rules are evaluated before public defaults.
+- Public keywords use word-start matching; private keywords use contains matching with an additional punctuation-normalized match.
+- Transactions marked neutral remain in the CSV report but are excluded from income and expenditure charts.
+- Unresolved payment-provider descriptions remain in `Other` with a `payment_wrapper` audit label.
+- Expanded reusable Transport rules for German public-transport operators and associations.
+- Updated configuration examples and README documentation for public and private rules.
+
 ## [1.1.0] - 2026-09-29
 
 ### Added
