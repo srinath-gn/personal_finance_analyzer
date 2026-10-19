@@ -1,0 +1,14 @@
+{
+  "_about": "Copy this file to private_categories.json. That file is ignored by Git and must never be committed.",
+  "version": 1,
+  "format": "Each entry is [category, direction, [keywords]]. direction: income | expense | any.",
+  "merchants": [
+    [
+      "Transport",
+      "expense",
+      [
+        "example local transport operator"
+      ]
+    ]
+  ]
+}

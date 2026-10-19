@@ -13,18 +13,12 @@ ARCHIVE_FOLDER = PROJECT_ROOT / "archive"
 ERROR_FOLDER = PROJECT_ROOT / "error"
 LOG_FOLDER = PROJECT_ROOT / "logs"
 
-# Parent folder in which the MMM YYYY report folders are created.
+# Parent output folder in which the MMM YYYY report folders are created.
 OUTPUT_ROOT = PROJECT_ROOT / "output"
 
 # True only while diagnosing PDF text extraction.
 # Debug logs can contain names, addresses, IBANs and transactions.
 DEBUG_PDF_TEXT = False
 
-# Optional: your own merchants, added to the built-in category keywords.
-# Keep personal merchants in config.py only, for example:
-# EXTRA_CATEGORY_KEYWORDS = {
-#     "Dining": ["my favourite cafe"],
-#     "School & Education": ["my kids school"],
-#     "ATM Withdrawal": ["nr12345678"],
-# }
-EXTRA_CATEGORY_KEYWORDS = {}
+PUBLIC_RULES_FILE = PROJECT_ROOT / "rules" / "default_categories.json"
+PRIVATE_RULES_FILE = PROJECT_ROOT / "rules" / "private_categories.json"

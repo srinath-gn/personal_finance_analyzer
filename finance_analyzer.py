@@ -1,8 +1,9 @@
 """
-Personal Finance Analyzer (v1.1.0)
+Personal Finance Analyzer (v1.1.1)
 
 Local workflow for German bank-statement PDFs:
 Inbox -> validate -> MMM YYYY report folder -> Archive (success) / Error (failure).
+Categories come from rules/default_categories.json plus an optional private file.
 Run unit tests separately with:  python -m unittest -v
 """
 import pdfplumber
@@ -14,13 +15,17 @@ from pathlib import Path
 from datetime import datetime
 import logging
 
+from categorizer import RuleConfigError, RuleSet
+
 # --- CONFIGURATION ---
-# Personal paths and merchants live in config.py (ignored by Git).
+# Personal paths live in config.py (ignored by Git).
 # If config.py does not exist, safe defaults from config_example.py are used.
 try:
     import config as _config
 except ImportError:
     import config_example as _config
+
+_PROJECT_ROOT = Path(__file__).resolve().parent
 
 OUTPUT_ROOT = _config.OUTPUT_ROOT
 INPUT_FOLDER = _config.INPUT_FOLDER
@@ -28,8 +33,13 @@ ARCHIVE_FOLDER = _config.ARCHIVE_FOLDER
 ERROR_FOLDER = _config.ERROR_FOLDER
 LOG_FOLDER = _config.LOG_FOLDER
 DEBUG_PDF_TEXT = getattr(_config, "DEBUG_PDF_TEXT", False)
-# Optional private merchant keywords, e.g. {"Dining": ["my local cafe"]}
-EXTRA_CATEGORY_KEYWORDS = getattr(_config, "EXTRA_CATEGORY_KEYWORDS", {})
+PUBLIC_RULES_FILE = getattr(
+    _config, "PUBLIC_RULES_FILE", _PROJECT_ROOT / "rules" / "default_categories.json"
+)
+# Optional. If the file does not exist, only the public rules are used.
+PRIVATE_RULES_FILE = getattr(
+    _config, "PRIVATE_RULES_FILE", _PROJECT_ROOT / "rules" / "private_categories.json"
+)
 
 def setup_logging(log_folder, debug_pdf_text=False):
     """
@@ -994,120 +1004,35 @@ def draw_income_summary_card(ax, income_sums):
     ax.add_patch(card)
 
 class FinanceAnalyzer:
-    def __init__(self, df, output_dir, extra_keywords=None):
+    """Categorizes transactions with a RuleSet and draws the monthly charts."""
+
+    def __init__(self, df, output_dir, rules: RuleSet):
         self.df = df
         self.output_dir = Path(output_dir)
-
-        # 1. CATEGORY DEFINITIONS
-        # Generic German keywords. Matching is a lowercase substring check and
-        # the FIRST matching category wins, so keep keywords specific.
-        # Add your own merchants in config.py -> EXTRA_CATEGORY_KEYWORDS.
-        self.categories = {
-            "Rent Elec WiFi Mobile Gym Mortgage": [
-                "miete", "wohnung", "tiefgarage", "nebenkosten", "hausverwaltung",
-                "stadtwerke", "strom", "e.on", "vattenfall", "enbw",
-                "telekom", "vodafone", "telefonica", "1&1",
-                "fitness", "mcfit", "fitx", "urban sports",
-                "darl.-leistung", "darlehen", "tilgung",
-            ],
-            "School & Education": [
-                "schule", "kindergarten", "kita", "tuition",
-                "universitaet", "hochschule", "volkshochschule", "musikschule",
-                "nachhilfe", "udemy", "coursera", "linkedin learning",
-            ],
-            "Insurance": [
-                "versicherung", "allianz", "huk-coburg", "krankenkasse",
-                "techniker krankenkasse", "lebensvers", "haftpflicht",
-            ],
-            "Transport": [
-                "db vertrieb", "db automaten", "deutsche bahn", "deutschlandticket",
-                "mvv", "mvg", "bvg", "hvv", "vgn", "flixbus",
-                "uber", "free now", "sixt", "share now",
-                "tankstelle", "shell", "aral", "esso", "parkhaus", "parken",
-            ],
-            "Entertainment & Media": [
-                "rundfunk", "beitragsservice", "netflix", "spotify", "prime video",
-                "disney", "dazn", "youtube", "audible", "kino", "cinema",
-            ],
-            "Salary & Income": [
-                "payroll", "salary", "gehalt", "lohn", "bezüge", "gutschrift",
-                "rente", "erstattung", "familienkasse", "kindergeld", "finanzamt",
-            ],
-            "Dining": [
-                "restaurant", "cafe", "bistro", "imbiss", "pizza", "doener",
-                "baeckerei", "backstube", "backwerk", "kamps",
-                "mcdonalds", "burger king", "subway", "starbucks",
-                "vapiano", "nordsee", "lieferando", "wolt", "uber eats",
-            ],
-            "Groceries": [
-                "rewe", "lidl", "aldi", "edeka", "kaufland", "penny", "netto",
-                "dm drogerie", "dm-drogerie", "rossmann", "mueller",
-                "alnatura", "denns", "metzgerei", "supermarkt", "asia markt",
-            ],
-            "Shopping": [
-                "amazon", "paypal", "klarna", "zettle", "sumup",
-                "zalando", "h&m", "zara", "primark", "ikea",
-                "mediamarkt", "saturn", "apple", "google", "decathlon",
-                "tchibo", "douglas", "shop", "store",
-            ],
-            "ATM Withdrawal": [
-                "geldautomat", "bargeldauszahlung", "bargeldausz", "auszahlung gaa",
-            ],
-        }
-
-        for category, keywords in (extra_keywords or {}).items():
-            self.categories.setdefault(category, [])
-            self.categories[category].extend(k.lower() for k in keywords)
-
-        # 2. DEFINITION OF "FIXED" CATEGORIES
-        self.always_fixed_categories = [
-            "Rent Elec WiFi Mobile Gym Mortgage",
-            "School & Education",
-            "Insurance",
-            "Entertainment & Media",
-            "Groceries",
-        ]
+        self.rules = rules
 
     def categorize(self):
         if self.df.empty:
             return
 
-        def get_category(desc):
-            desc_lower = str(desc).lower()
+        results = [
+            self.rules.classify(desc, amount)
+            for desc, amount in zip(self.df["Description"], self.df["Amount"])
+        ]
 
-            for cat, keywords in self.categories.items():
-                for keyword in keywords:
-                    if keyword and keyword in desc_lower:
-                        return cat
-
-            if "lastschrift" in desc_lower or "sepa" in desc_lower:
-                return "General Debit"
-
-            return "Other"
-
-        self.df["Sub-Group"] = self.df["Description"].apply(get_category)
-
-        def get_expense_type(row):
-            desc = row["Description"].lower()
-            category = row["Sub-Group"]
-
-            if (
-                "dauerauftrag" in desc
-                or "rcur" in desc
-                or "wiederkehrend" in desc
-            ):
-                return "Fixed / Recurring"
-
-            if category in self.always_fixed_categories:
-                return "Fixed / Recurring"
-
-            return "One-Time / Adhoc"
-
-        self.df["Expense_Type"] = self.df.apply(get_expense_type, axis=1)
-        self.df["Group"] = self.df["Amount"].apply(
-            lambda amount: "Income" if amount > 0 else "Expenditure"
-        )
+        self.df["Sub-Group"] = [r.category for r in results]
+        self.df["Expense_Type"] = [
+            self.rules.expense_type(desc, r)
+            for desc, r in zip(self.df["Description"], results)
+        ]
+        self.df["Group"] = [
+            "Neutral" if r.neutral else ("Income" if amount > 0 else "Expenditure")
+            for r, amount in zip(results, self.df["Amount"])
+        ]
         self.df["Abs_Amount"] = self.df["Amount"].abs()
+        self.df["Is_Neutral"] = [r.neutral for r in results]
+        self.df["Matched_By"] = [r.matched_by for r in results]
+        self.df["Matched_Keyword"] = [r.matched_keyword for r in results]
 
     def generate_charts(self):
         if self.df.empty:
@@ -1237,6 +1162,23 @@ def main():
     )
 
     logging.info("Starting Personal Finance Analyzer.")
+    try:
+        rules = RuleSet.from_files(PUBLIC_RULES_FILE, PRIVATE_RULES_FILE)
+    except RuleConfigError as error:
+        logging.critical("Category rules could not be loaded: %s", error)
+        print(f"\nERROR: {error}\nNo PDF was processed.")
+        return 1
+
+    private_note = (
+        PRIVATE_RULES_FILE if Path(PRIVATE_RULES_FILE).exists() else "none"
+    )
+    logging.info(
+        "Loaded %d categories and %d keyword rules (private rules: %s).",
+        len(rules.categories),
+        len(rules.rules),
+        private_note,
+    )
+
     pdf_file = find_input_pdf(INPUT_FOLDER)
 
     if pdf_file is None:
@@ -1296,11 +1238,7 @@ def main():
         logging.info("Raw transactions CSV saved: %s", raw_csv_path)
         print(f"Raw transactions saved as:\n{raw_csv_path}")
 
-        analyzer = FinanceAnalyzer(
-            df,
-            output_dir,
-            extra_keywords=EXTRA_CATEGORY_KEYWORDS,
-        )
+        analyzer = FinanceAnalyzer(df, output_dir, rules)
         analyzer.categorize()
 
         final_csv_path = output_dir / "final_report.csv"

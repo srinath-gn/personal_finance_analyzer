@@ -1,0 +1,569 @@
+{
+  "_about": "Generic default category rules for Personal Finance Analyzer. Public file - no personal merchants. Put your own merchants in private_categories.json (ignored by Git).",
+  "version": 1,
+  "matching": {
+    "public_rule_mode": "word_start",
+    "private_rule_mode": "contains",
+    "order": "Private rules are checked before public categories. Within each rule set, categories are checked from top to bottom and the first valid match wins.",
+    "direction": "income rules apply only to positive amounts, expense rules only to negative amounts, and any rules to either sign.",
+    "neutral": "Neutral categories remain in the final CSV but are excluded from income and expenditure charts.",
+    "note": "A public keyword matches only at the start of a word. For example, 'ard' matches 'ARD ZDF' but not 'Mastercard'."
+  },
+  "payment_wrappers": [
+    "paypal",
+    "sumup",
+    "zettle",
+    "klarna",
+    "helopay",
+    "google pay",
+    "apple pay",
+    "curve"
+  ],
+  "categories": [
+    {
+      "name": "Salary",
+      "direction": "income",
+      "fixed": false,
+      "neutral": false,
+      "keywords": [
+        "gehalt",
+        "lohn",
+        "bezüge",
+        "payroll",
+        "salary"
+      ]
+    },
+    {
+      "name": "Benefits",
+      "direction": "income",
+      "fixed": false,
+      "neutral": false,
+      "keywords": [
+        "kindergeld",
+        "familienkasse",
+        "elterngeld",
+        "bundesagentur für arbeit",
+        "arbeitslosengeld",
+        "bürgergeld",
+        "wohngeld",
+        "rente"
+      ]
+    },
+    {
+      "name": "Deposits",
+      "direction": "any",
+      "fixed": false,
+      "neutral": true,
+      "keywords": [
+        "kaution",
+        "mietkaution",
+        "mietsicherheit",
+        "kautionskonto",
+        "kautionsrückzahlung",
+        "kautionsrueckzahlung"
+      ]
+    },
+    {
+      "name": "Rental Income",
+      "direction": "income",
+      "fixed": false,
+      "neutral": false,
+      "keywords": [
+        "miete",
+        "mieteinnahme",
+        "kaltmiete",
+        "warmmiete",
+        "untermiete",
+        "nebenkostenvorauszahlung"
+      ]
+    },
+    {
+      "name": "Parking Income",
+      "direction": "income",
+      "fixed": false,
+      "neutral": false,
+      "keywords": []
+    },
+    {
+      "name": "Refunds & Reimbursements",
+      "direction": "income",
+      "fixed": false,
+      "neutral": false,
+      "keywords": [
+        "erstattung",
+        "rückerstattung",
+        "gutschrift",
+        "refund",
+        "finanzamt",
+        "reimbursement",
+        "jobticket erstattung",
+        "jobticket zuschuss",
+        "fahrtkostenerstattung",
+        "ticketfare reimbursement",
+        "nebenkostenabrechnung",
+        "guthaben"
+      ]
+    },
+    {
+      "name": "Transfers",
+      "direction": "any",
+      "fixed": false,
+      "neutral": true,
+      "keywords": [
+        "eigenes konto",
+        "umbuchung",
+        "übertrag",
+        "uebertrag",
+        "kontoübertrag"
+      ]
+    },
+    {
+      "name": "Housing",
+      "direction": "expense",
+      "fixed": true,
+      "neutral": false,
+      "keywords": [
+        "miete",
+        "kaltmiete",
+        "nebenkosten",
+        "hausverwaltung",
+        "wohnung",
+        "tiefgarage",
+        "hausgeld",
+        "darlehen",
+        "darl.-leistung",
+        "tilgung"
+      ]
+    },
+    {
+      "name": "Mandatory Fees",
+      "direction": "expense",
+      "fixed": true,
+      "neutral": false,
+      "keywords": [
+        "rundfunk",
+        "beitragsservice"
+      ]
+    },
+    {
+      "name": "Utilities & Telecom",
+      "direction": "expense",
+      "fixed": true,
+      "neutral": false,
+      "keywords": [
+        "stadtwerke",
+        "strom",
+        "ostrom",
+        "e.on",
+        "eon energie",
+        "n-ergie",
+        "vattenfall",
+        "enbw",
+        "gasag",
+        "telekom",
+        "vodafone",
+        "telefonica",
+        "1&1",
+        "o2 germany",
+        "congstar",
+        "lebara",
+        "aldi talk"
+      ]
+    },
+    {
+      "name": "Insurance",
+      "direction": "expense",
+      "fixed": true,
+      "neutral": false,
+      "keywords": [
+        "versicherung",
+        "lebensvers",
+        "krankenkasse",
+        "krankenversicherung",
+        "haftpflicht",
+        "allianz",
+        "huk-coburg",
+        "ergo",
+        "axa",
+        "debeka",
+        "techniker krankenkasse",
+        "aok",
+        "barmer"
+      ]
+    },
+    {
+      "name": "Healthcare",
+      "direction": "expense",
+      "fixed": false,
+      "neutral": false,
+      "keywords": [
+        "apotheke",
+        "arztpraxis",
+        "dr. med",
+        "dr med",
+        "zahnarzt",
+        "klinikum",
+        "krankenhaus",
+        "mvz",
+        "labor",
+        "pvs",
+        "physiotherapie",
+        "optiker",
+        "fielmann"
+      ]
+    },
+    {
+      "name": "Childcare & Schooling",
+      "direction": "expense",
+      "fixed": true,
+      "neutral": false,
+      "keywords": [
+        "schule",
+        "grundschule",
+        "gymnasium",
+        "realschule",
+        "kindergarten",
+        "kita",
+        "krippe",
+        "hort",
+        "hochschule",
+        "universität",
+        "universitaet",
+        "musikschule",
+        "studiengebühr"
+      ]
+    },
+    {
+      "name": "Courses & Learning",
+      "direction": "expense",
+      "fixed": false,
+      "neutral": false,
+      "keywords": [
+        "volkshochschule",
+        "vhs",
+        "udemy",
+        "coursera",
+        "linkedin learning",
+        "goethe-institut",
+        "nachhilfe"
+      ]
+    },
+    {
+      "name": "Groceries",
+      "direction": "expense",
+      "fixed": false,
+      "neutral": false,
+      "keywords": [
+        "rewe",
+        "lidl",
+        "aldi",
+        "edeka",
+        "kaufland",
+        "penny",
+        "netto",
+        "norma",
+        "hit",
+        "vollcorner",
+        "denns",
+        "alnatura",
+        "basic bio",
+        "biomarkt",
+        "bio company",
+        "tegut",
+        "globus",
+        "metzgerei",
+        "supermarkt",
+        "dm-drogerie",
+        "dm drogerie",
+        "rossmann",
+        "müller drogerie",
+        "asia markt",
+        "indian store",
+        "kirana"
+      ]
+    },
+    {
+      "name": "Dining",
+      "direction": "expense",
+      "fixed": false,
+      "neutral": false,
+      "keywords": [
+        "restaurant",
+        "ristorante",
+        "trattoria",
+        "osteria",
+        "pizzeria",
+        "pizza",
+        "bistro",
+        "cafe",
+        "café",
+        "imbiss",
+        "döner",
+        "doener",
+        "bäckerei",
+        "baeckerei",
+        "backstube",
+        "backhaus",
+        "bäcker",
+        "baecker",
+        "mcdonalds",
+        "burger king",
+        "kfc",
+        "subway",
+        "starbucks",
+        "dean+david",
+        "vapiano",
+        "nordsee",
+        "lieferando",
+        "wolt",
+        "uber eats"
+      ]
+    },
+    {
+      "name": "Transport",
+      "direction": "expense",
+      "fixed": false,
+      "neutral": false,
+      "keywords": [
+        "db vertrieb",
+        "db fernverkehr",
+        "deutsche bahn",
+        "deutschlandticket",
+
+        "mvg",
+        "mvv",
+        "vag verkehrs",
+        "vagverkehrs",
+        "vgn",
+
+        "bvg",
+        "vbb",
+
+        "hvv",
+        "hamburger hochbahn",
+
+        "vvs",
+        "rmv",
+        "nvv",
+        "vrs",
+        "vrr",
+        "kvv",
+        "vvo",
+        "vrn",
+        "avv",
+        "mdv",
+        "vmt",
+        "vgi",
+        "vbn",
+        "gvh",
+        "rvf",
+        "rvl",
+        "vrm",
+        "rnn",
+        "saarvv",
+        "nah.sh",
+        "westfalen tarif",
+        "westfalentarif",
+
+        "berliner verkehrsbetriebe",
+        "koelner verkehrs",
+        "kölner verkehrs",
+        "rheinbahn",
+        "bogestra",
+        "dvg",
+        "sws mobil",
+        "heag mobilo",
+        "vgf",
+        "rnv",
+        
+        "verkehrsge",
+        "flixbus",
+        "uber",
+        "free now",
+        "sixt",
+        "share now",
+        "miles mobility",
+        "tankstelle",
+        "shell",
+        "aral",
+        "esso",
+        "total energies",
+        "parkhaus",
+        "parken",
+        "apcoa"
+      ]
+    },
+    {
+      "name": "Travel",
+      "direction": "expense",
+      "fixed": false,
+      "neutral": false,
+      "keywords": [
+        "airbnb",
+        "booking.com",
+        "hotel",
+        "ibis",
+        "motel one",
+        "lufthansa",
+        "eurowings",
+        "ryanair",
+        "qatar air",
+        "emirates",
+        "condor",
+        "expedia",
+        "hostel"
+      ]
+    },
+    {
+      "name": "Subscriptions",
+      "direction": "expense",
+      "fixed": true,
+      "neutral": false,
+      "keywords": [
+        "netflix",
+        "spotify",
+        "disney",
+        "prime video",
+        "dazn",
+        "youtube",
+        "audible",
+        "apple.com",
+        "apple com bill",
+        "itunes",
+        "google one",
+        "microsoft",
+        "openai",
+        "chatgpt",
+        "expressvpn",
+        "nordvpn",
+        "wordpress",
+        "dropbox",
+        "adobe",
+        "linkedin",
+        "academia"
+      ]
+    },
+    {
+      "name": "Fitness, Leisure & Culture",
+      "direction": "expense",
+      "fixed": false,
+      "neutral": false,
+      "keywords": [
+        "kino",
+        "cinema",
+        "filmstadt",
+        "cinemaxx",
+        "eventim",
+        "museum",
+        "theater",
+        "zoo",
+        "schwimmbad",
+        "bibliothek",
+        "stadtbibliothek",
+        "fitness",
+        "mcfit",
+        "fitx",
+        "urban sports",
+        "kieser"
+      ]
+    },
+    {
+      "name": "Shopping",
+      "direction": "expense",
+      "fixed": false,
+      "neutral": false,
+      "keywords": [
+        "amazon",
+        "zalando",
+        "otto",
+        "h&m",
+        "h+m",
+        "zara",
+        "primark",
+        "kik",
+        "ernsting",
+        "tk maxx",
+        "c&a",
+        "galeria",
+        "ikea",
+        "toom",
+        "obi",
+        "hornbach",
+        "bauhaus",
+        "mediamarkt",
+        "saturn",
+        "decathlon",
+        "sport schuster",
+        "tchibo",
+        "douglas",
+        "hugendubel",
+        "thalia",
+        "lego",
+        "smyths",
+        "søstrene grene",
+        "sostrene grene",
+        "s strene grene"
+      ]
+    },
+    {
+      "name": "Fees & Interest",
+      "direction": "expense",
+      "fixed": false,
+      "neutral": false,
+      "keywords": [
+        "zinsen kosten",
+        "kontoführungsentgelt",
+        "kontofuehrung",
+        "sollzinsen",
+        "auslagen"
+      ]
+    },
+    {
+      "name": "Government, Legal & Taxes",
+      "direction": "expense",
+      "fixed": false,
+      "neutral": false,
+      "keywords": [
+        "landeshauptstadt",
+        "kvr",
+        "finanzamt",
+        "justizkasse",
+        "bundeskasse",
+        "bürgerbüro",
+        "notar"
+      ]
+    },
+    {
+      "name": "Donations",
+      "direction": "expense",
+      "fixed": false,
+      "neutral": false,
+      "keywords": [
+        "spende",
+        "e.v.",
+        "wikimedia",
+        "malteser",
+        "unicef",
+        "ärzte ohne grenzen"
+      ]
+    },
+    {
+      "name": "ATM Withdrawal",
+      "direction": "expense",
+      "fixed": false,
+      "neutral": false,
+      "keywords": [
+        "geldautomat",
+        "bargeldauszahlung",
+        "auszahlung gaa",
+        "ga nr"
+      ]
+    }
+  ],
+  "fixed_markers": [
+    "dauerauftrag",
+    "rcur",
+    "wiederholungslastschrift",
+    "wiederkehrend"
+  ]
+}
