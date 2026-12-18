@@ -35,6 +35,7 @@ rules/private_categories.json
 *.xlsx
 *.xls
 *.png
+!docs/*.png
 *.jpg
 *.jpeg
 *.log
