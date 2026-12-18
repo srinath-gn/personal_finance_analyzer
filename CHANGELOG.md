@@ -2,6 +2,12 @@
 
 Notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Added
+- Year-end review: `python annual_review.py YYYY` combines the year's completed monthly reports into `output/Annual YYYY/` with a combined transactions CSV, monthly totals, category-by-month table, text summary and chart.
+- Tests for the year-end review using made-up report folders.
+
 ## [1.1.1] - 2026-10-19
 
 ### Added

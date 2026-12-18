@@ -5,6 +5,11 @@ from pathlib import Path
 
 import pandas as pd
 
+from annual_review import (
+    collect_monthly_reports,
+    parse_report_folder_name,
+    run_annual_review,
+)
 from categorizer import RuleConfigError, RuleSet
 from finance_analyzer import (
     FinanceAnalyzer,
@@ -229,6 +234,94 @@ class TestAnalyzer(RulesTestCase):
         self.assertEqual(list(out["Group"]), ["Income", "Expenditure", "Neutral"])
         self.assertEqual(list(out["Sub-Group"]), ["Salary", "Subscriptions", "Transfers"])
         self.assertEqual(out.loc[2, "Expense_Type"], "Neutral")
+
+
+def write_fake_report(output_root, folder_name, rows, completed_at="2026-06-01 10:00:00", complete=True):
+    """Create a made-up monthly report folder like finance_analyzer.py does."""
+    folder = Path(output_root) / folder_name
+    folder.mkdir(parents=True)
+    pd.DataFrame(rows, columns=["Date", "Description", "Amount"]).to_csv(
+        folder / "raw_transactions.csv", index=False, encoding="utf-8-sig"
+    )
+    if complete:
+        (folder / "processing_complete.txt").write_text(
+            f"Completed: {completed_at}\nOriginal PDF: example.pdf\n", encoding="utf-8"
+        )
+    return folder
+
+
+SALARY = ("01.01.2026", "Gehalt Beispiel GmbH", 3000.0)
+NETFLIX = ("05.01.2026", "Netflix.com", -13.99)
+OWN_TRANSFER = ("06.01.2026", "Umbuchung eigenes Konto", -500.0)
+
+
+class TestAnnualReview(RulesTestCase):
+    def test_parse_report_folder_name(self):
+        self.assertEqual(parse_report_folder_name("Aug 2026"), (8, 2026))
+        self.assertEqual(parse_report_folder_name("Aug 2026[2]"), (8, 2026))
+        self.assertIsNone(parse_report_folder_name("Annual 2026"))
+        self.assertIsNone(parse_report_folder_name("Foo 2026"))
+
+    def test_newest_duplicate_used_and_incomplete_skipped(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_fake_report(root, "Feb 2026", [SALARY], completed_at="2026-03-01 09:00:00")
+            write_fake_report(root, "Feb 2026[1]", [SALARY], completed_at="2026-03-05 09:00:00")
+            write_fake_report(root, "Mar 2026", [SALARY], complete=False)
+            write_fake_report(root, "Dec 2025", [SALARY])
+
+            reports, skipped = collect_monthly_reports(root, 2026)
+
+        self.assertEqual([r.folder.name for r in reports], ["Feb 2026[1]"])
+        skipped_names = dict(skipped)
+        self.assertIn("Feb 2026", skipped_names)
+        self.assertIn("Mar 2026", skipped_names)
+        self.assertNotIn("Dec 2025", skipped_names)
+
+    def test_review_totals_exclude_neutral_and_flag_missing_months(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_fake_report(root, "Jan 2026", [SALARY, NETFLIX, OWN_TRANSFER])
+            write_fake_report(root, "Feb 2026", [SALARY, NETFLIX])
+
+            review_dir = run_annual_review(2026, root, self.rules)
+
+            self.assertEqual(review_dir.name, "Annual 2026")
+            for name in (
+                "annual_transactions.csv",
+                "monthly_totals.csv",
+                "category_by_month.csv",
+                "annual_summary.txt",
+                "annual_report.png",
+            ):
+                self.assertTrue((review_dir / name).exists(), name)
+
+            monthly = pd.read_csv(review_dir / "monthly_totals.csv", encoding="utf-8-sig")
+            categories = pd.read_csv(
+                review_dir / "category_by_month.csv", encoding="utf-8-sig", index_col="Category"
+            )
+            summary = (review_dir / "annual_summary.txt").read_text(encoding="utf-8")
+
+        self.assertEqual(list(monthly["Month"]), ["Jan 2026", "Feb 2026"])
+        self.assertEqual(list(monthly["Spending"]), [13.99, 13.99])
+        self.assertAlmostEqual(categories.loc["Subscriptions", "Total"], 27.98)
+        self.assertNotIn("Transfers", categories.index)
+        self.assertIn("Months included: 2 of 12", summary)
+        self.assertIn("Mar 2026", summary)
+
+    def test_uses_current_rules_not_saved_categories(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_fake_report(root, "Jan 2026", [("10.01.2026", "Pinsa Beispiel", -12.5)])
+            no_private = RuleSet.from_dicts(load_public())
+            review_dir = run_annual_review(2026, root, no_private)
+            before = pd.read_csv(review_dir / "annual_transactions.csv", encoding="utf-8-sig")
+            review_dir = run_annual_review(2026, root, self.rules)
+            after = pd.read_csv(review_dir / "annual_transactions.csv", encoding="utf-8-sig")
+
+        self.assertEqual(before.loc[0, "Sub-Group"], "Other")
+        self.assertEqual(after.loc[0, "Sub-Group"], "Dining")
+
+    def test_no_reports_returns_none(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertIsNone(run_annual_review(2026, root, self.rules))
 
 
 if __name__ == "__main__":

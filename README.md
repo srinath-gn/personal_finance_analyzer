@@ -61,6 +61,7 @@ The examples in this README use Windows PowerShell.
 personal_finance_analyzer/
 ├── finance_analyzer.py
 ├── categorizer.py
+├── annual_review.py
 ├── test_finance_analyzer.py
 ├── config_example.py
 ├── requirements.txt
@@ -125,6 +126,33 @@ If the month's folder already exists, the script asks you to choose:
 - `O` — overwrite the existing report folder after typing `YES`. This deletes its existing contents.
 - `C` — cancel; the input PDF stays in the inbox.
 - `N` — create a numbered folder such as `Aug 2026[1]` or `Aug 2026[2]`.
+
+## Year-end review
+
+Once a year's monthly reports exist, create an annual summary:
+
+```powershell
+python annual_review.py 2026
+```
+
+The review reads every completed `output/<Mon> 2026/` folder (one with `processing_complete.txt`) and writes `output/Annual 2026/`:
+
+| File | Contents |
+|---|---|
+| `annual_transactions.csv` | All transactions of the year with `Month` and `Source_Folder` columns |
+| `monthly_totals.csv` | Income, spending, net and savings rate per month |
+| `category_by_month.csv` | Spending per category and month, with a yearly total |
+| `annual_summary.txt` | Totals, savings rate, top categories, uncategorized share, missing months |
+| `annual_report.png` | Income vs. spending by month, spending by category, fixed vs. one-time costs |
+
+How it behaves:
+
+- Transactions are re-categorized from `raw_transactions.csv` with your **current** rules, so all months use the same categories even if you added private rules after older months were processed.
+- Each transaction counts in the month of its report folder (the statement end date).
+- When a month was processed more than once, such as `Aug 2026` and `Aug 2026[1]`, the most recently completed folder is used; the others are listed as not used.
+- Neutral transactions are excluded from the totals, as in the monthly report.
+- Missing months do not stop the review; they are listed as a warning and shown greyed out in the chart.
+- Rerunning the review replaces the files in `Annual YYYY/`. It never changes the monthly report folders.
 
 ## Output
 
