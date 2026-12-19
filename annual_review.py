@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
 import pandas as pd
 
 from categorizer import RuleConfigError, RuleSet
@@ -851,7 +851,10 @@ def build_summary_text(year, monthly, category_table, data, skipped, generated_a
 
 
 def draw_annual_chart(year, transactions, monthly, chart_path):
-    fig, axes = plt.subplots(1, 3, figsize=(27, 8), constrained_layout=True)
+    # A bare Figure draws straight to the PNG without pyplot or a GUI backend,
+    # so no window toolkit (Tk on Windows) is needed or opened.
+    fig = Figure(figsize=(27, 8), layout="constrained")
+    axes = fig.subplots(1, 3)
     fig.suptitle(f"Year-End Review {year}", fontsize=18, fontweight="bold")
 
     # Chart 1: income vs spending per month. All twelve months are shown so
@@ -901,7 +904,6 @@ def draw_annual_chart(year, transactions, monthly, chart_path):
     )
 
     fig.savefig(chart_path, dpi=300, bbox_inches="tight")
-    plt.close(fig)
 
 
 def publish_review(staging_dir, review_dir):
