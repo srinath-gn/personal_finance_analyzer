@@ -275,6 +275,17 @@ class TestAnnualReview(RulesTestCase):
         self.assertIsNone(parse_report_folder_name("Annual 2026"))
         self.assertIsNone(parse_report_folder_name("Foo 2026"))
 
+    def test_hand_made_folder_names_are_recognized(self):
+        self.assertEqual(parse_report_folder_name("Mär 2025"), (3, 2025))
+        self.assertEqual(parse_report_folder_name("Dezember 2025"), (12, 2025))
+        self.assertEqual(parse_report_folder_name("October 2024"), (10, 2024))
+        self.assertEqual(parse_report_folder_name("Jan2025"), (1, 2025))
+        self.assertEqual(parse_report_folder_name("okt_2024"), (10, 2024))
+        self.assertEqual(parse_report_folder_name("2025-03"), (3, 2025))
+        self.assertEqual(parse_report_folder_name("Mai 2025[1]"), (5, 2025))
+        self.assertIsNone(parse_report_folder_name("2025-13"))
+        self.assertIsNone(parse_report_folder_name("Statements 2025"))
+
     def test_newest_duplicate_used_and_incomplete_skipped(self):
         with tempfile.TemporaryDirectory() as root:
             write_fake_report(root, "Feb 2026", [SALARY], completed_at="2026-03-01 09:00:00")
@@ -482,6 +493,88 @@ class TestAnnualReview(RulesTestCase):
 
         self.assertIn("Months included: 1 of 12", summary)
         self.assertIn("Feb 2025: source_statement.pdf has no transactions", summary)
+
+    # --- Several PDFs for one month ---
+
+    def make_pdfs(self, folder, names):
+        folder = Path(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (folder / name).write_bytes(b"%PDF fake")
+        return folder
+
+    def test_folder_with_several_pdfs_uses_the_one_for_its_month(self):
+        periods = {"may.pdf": "May 2025", "june.pdf": "Jun 2025", "letter.pdf": None}
+        with tempfile.TemporaryDirectory() as root:
+            self.make_pdfs(Path(root) / "May 2025", periods)
+            parser = self.fake_parser({"may.pdf": [SALARY], "june.pdf": [SALARY, NETFLIX]})
+            with mock.patch("annual_review.GermanBankParser", parser), mock.patch(
+                "annual_review.extract_statement_folder_name", lambda p: periods[Path(p).name]
+            ):
+                reports, skipped = collect_monthly_reports(root, 2025)
+
+        self.assertEqual([r.source.name for r in reports], ["may.pdf"])
+        self.assertEqual(skipped, [])
+
+    def test_folder_whose_pdfs_are_all_for_other_months_is_explained(self):
+        periods = {"june.pdf": "Jun 2025", "july.pdf": "Jul 2025"}
+        with tempfile.TemporaryDirectory() as root:
+            self.make_pdfs(Path(root) / "May 2025", periods)
+            with mock.patch(
+                "annual_review.extract_statement_folder_name", lambda p: periods[Path(p).name]
+            ):
+                reports, skipped = collect_monthly_reports(root, 2025)
+
+        self.assertEqual(reports, [])
+        self.assertEqual(
+            dict(skipped)["May 2025"],
+            "no PDF for May 2025: july.pdf (Jul 2025), june.pdf (Jun 2025)",
+        )
+
+    def test_copies_of_the_same_statement_count_once(self):
+        names = ["source_statement.pdf", "source_statement[1].pdf"]
+        with tempfile.TemporaryDirectory() as root:
+            self.make_pdfs(Path(root) / "Jun 2025", names)
+            parser = self.fake_parser({name: [SALARY, NETFLIX] for name in names})
+            with mock.patch("annual_review.GermanBankParser", parser), mock.patch(
+                "annual_review.extract_statement_folder_name", lambda p: "Jun 2025"
+            ):
+                review_dir = run_annual_review(2025, root, self.rules)
+            monthly = pd.read_csv(review_dir / "monthly_totals.csv", encoding="utf-8-sig")
+            summary = (review_dir / "annual_summary.txt").read_text(encoding="utf-8")
+
+        self.assertEqual(monthly.loc[0, "Spending"], 13.99)  # not doubled
+        self.assertIn("same transactions as Jun 2025/source_statement.pdf", summary)
+
+    def test_different_statements_for_one_month_are_not_guessed(self):
+        periods = {"a.pdf": "Jul 2025", "b.pdf": "Jul 2025"}
+        with tempfile.TemporaryDirectory() as root:
+            write_fake_report(root, "Aug 2025", [SALARY])
+            self.make_pdfs(Path(root) / "Jul 2025", periods)
+            parser = self.fake_parser({"a.pdf": [SALARY], "b.pdf": [SALARY, NETFLIX]})
+            with mock.patch("annual_review.GermanBankParser", parser), mock.patch(
+                "annual_review.extract_statement_folder_name", lambda p: periods[Path(p).name]
+            ):
+                review_dir = run_annual_review(2025, root, self.rules)
+            summary = (review_dir / "annual_summary.txt").read_text(encoding="utf-8")
+
+        self.assertIn("Months included: 1 of 12", summary)
+        self.assertIn("2 different statements for Jul 2025", summary)
+        self.assertIn("keep only the right one", summary)
+
+    def test_pdf_folder_searches_subfolders_and_ignores_temp_files(self):
+        periods = {"jan.PDF": "Jan 2024", "feb.pdf": "Feb 2024", "~$lock.pdf": "Mar 2024"}
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as pdfs:
+            self.make_pdfs(Path(pdfs), ["jan.PDF", "~$lock.pdf"])
+            self.make_pdfs(Path(pdfs) / "2024", ["feb.pdf"])
+            with mock.patch(
+                "annual_review.extract_statement_folder_name", lambda p: periods[Path(p).name]
+            ):
+                reports, skipped = collect_monthly_reports(Path(root) / "output", 2024, pdfs)
+
+        self.assertEqual([r.label for r in reports], ["Jan 2024", "Feb 2024"])
+        self.assertEqual(reports[1].name, str(Path("2024") / "feb.pdf"))
+        self.assertEqual(skipped, [])
 
     def test_no_reports_returns_none(self):
         with tempfile.TemporaryDirectory() as root:

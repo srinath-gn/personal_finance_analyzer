@@ -15,7 +15,7 @@ Nothing leaves the computer; the review only reads local files.
 import argparse
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -27,6 +27,8 @@ from finance_analyzer import (
     OUTPUT_ROOT,
     PRIVATE_RULES_FILE,
     PUBLIC_RULES_FILE,
+    ENGLISH_MONTHS,
+    GERMAN_MONTHS,
     FinanceAnalyzer,
     GermanBankParser,
     draw_readable_donut_chart,
@@ -38,16 +40,22 @@ MONTH_ABBREVIATIONS = [
     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ]
 
-# Matches the folder names created by finance_analyzer.py:
-# "Aug 2026", "Aug 2026[1]", "Aug 2026[2]", ...
-REPORT_FOLDER_PATTERN = re.compile(
-    r"^(?P<month>[A-Z][a-z]{2}) (?P<year>\d{4})(?:\[(?P<copy>\d+)\])?$"
-)
+# Month names accepted in report folder names. finance_analyzer.py creates
+# "Aug 2026"; folders made by hand for older versions may use German or full
+# names ("Mär 2025", "Dezember 2025"), no space ("Jan2025") or "2025-01".
+MONTH_NAMES = {name.lower(): number for number, name in enumerate(MONTH_ABBREVIATIONS, 1)}
+MONTH_NAMES.update({**GERMAN_MONTHS, **ENGLISH_MONTHS})
+MONTH_NAMES.update({"mär": 3, "mrz": 3, "mae": 3, "mai": 5, "okt": 10, "dez": 12, "sept": 9})
+
+FOLDER_NAME_PATTERNS = [
+    re.compile(r"^(?P<month>[^\W\d_]+)[ _-]?(?P<year>\d{4})(?:\s*\[\d+\])?$"),
+    re.compile(r"^(?P<year>\d{4})[ _-](?P<month>\d{1,2})(?:\s*\[\d+\])?$"),
+]
 
 COMPLETION_MARKER = "processing_complete.txt"
 RAW_CSV = "raw_transactions.csv"
 FINAL_CSV = "final_report.csv"
-
+REQUIRED_COLUMNS = ["Date", "Description", "Amount"]
 
 # How a month's data was found, from most to least trustworthy.
 KIND_COMPLETE = "complete"  # report folder with processing_complete.txt
@@ -64,10 +72,11 @@ class MonthlyReport:
     year: int
     completed_at: datetime
     kind: str = KIND_COMPLETE
+    data: pd.DataFrame | None = field(default=None, repr=False)  # parsed PDF, if read early
 
     @property
     def label(self) -> str:
-        return f"{MONTH_ABBREVIATIONS[self.month - 1]} {self.year}"
+        return month_label(self.month, self.year)
 
     @property
     def folder(self) -> Path:
@@ -82,12 +91,25 @@ class MonthlyReport:
         return self.kind != KIND_COMPLETE
 
 
+class ReportFileError(ValueError):
+    """A report folder's transactions file cannot be used."""
+
+
+def month_label(month, year):
+    return f"{MONTH_ABBREVIATIONS[month - 1]} {year}"
+
+
 def parse_report_folder_name(name):
     """Return (month number, year) for a monthly report folder name, else None."""
-    match = REPORT_FOLDER_PATTERN.match(name)
-    if not match or match.group("month") not in MONTH_ABBREVIATIONS:
-        return None
-    return MONTH_ABBREVIATIONS.index(match.group("month")) + 1, int(match.group("year"))
+    for pattern in FOLDER_NAME_PATTERNS:
+        match = pattern.match(name.strip())
+        if not match:
+            continue
+        token = match.group("month").lower()
+        month = int(token) if token.isdigit() else MONTH_NAMES.get(token)
+        if month and 1 <= month <= 12:
+            return month, int(match.group("year"))
+    return None
 
 
 def read_completion_time(folder):
@@ -98,6 +120,10 @@ def read_completion_time(folder):
     if match:
         return datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%S")
     return datetime.fromtimestamp(marker.stat().st_mtime)
+
+
+def modified_time(path):
+    return datetime.fromtimestamp(Path(path).stat().st_mtime)
 
 
 def find_transactions_csv(folder, allow_suffix=False):
@@ -119,54 +145,88 @@ def find_transactions_csv(folder, allow_suffix=False):
     return None
 
 
-def find_statement_pdf(folder):
-    """Return the statement PDF in a report folder, or (None, reason)."""
-    folder = Path(folder)
-    if (folder / "source_statement.pdf").exists():
-        return folder / "source_statement.pdf", None
-    pdfs = sorted(p for p in folder.iterdir() if p.suffix.lower() == ".pdf")
-    if len(pdfs) == 1:
-        return pdfs[0], None
-    if len(pdfs) > 1:
-        return None, f"several PDFs and no transactions CSV ({', '.join(p.name for p in pdfs)})"
-    return None, None
+def is_statement_pdf(path):
+    """Same filter as the inbox: .pdf in any case, no temporary/lock files."""
+    path = Path(path)
+    return (
+        path.is_file()
+        and path.suffix.lower() == ".pdf"
+        and not path.name.startswith(("~", "."))
+    )
+
+
+def statement_period(pdf):
+    """(month, year) from the PDF header or file name, or None if unreadable."""
+    try:
+        period = extract_statement_folder_name(pdf)
+    except Exception:  # damaged or unreadable PDF
+        return None
+    return parse_report_folder_name(period) if period else None
+
+
+def pdfs_for_month(folder, month, year):
+    """
+    Choose the statement PDF(s) in a report folder that belong to its month.
+
+    Returns (pdfs, reason). A PDF counts when its statement period (header,
+    else file name) is the folder's month. A single PDF whose period cannot
+    be read is used, as before. Several matching PDFs are resolved later.
+    """
+    pdfs = sorted(p for p in Path(folder).iterdir() if is_statement_pdf(p))
+    if not pdfs:
+        return [], None
+
+    periods = {pdf: statement_period(pdf) for pdf in pdfs}
+    matching = [pdf for pdf, period in periods.items() if period == (month, year)]
+    if matching:
+        return matching, None
+    if len(pdfs) == 1 and periods[pdfs[0]] is None:
+        return pdfs, None
+
+    found = ", ".join(
+        f"{pdf.name} ({month_label(*periods[pdf]) if periods[pdf] else 'period unreadable'})"
+        for pdf in pdfs
+    )
+    return [], f"no PDF for {month_label(month, year)}: {found}"
 
 
 def inspect_report_folder(folder, month, year):
     """
-    Return (MonthlyReport, None) for a usable folder, or (None, reason).
+    Return (reports, reason) for one report folder.
 
     Folders from v1.1.0 onward are complete when processing_complete.txt
     exists. Older folders have no marker; they count when they contain a
     transactions CSV, because v1.0 wrote its CSVs only after extraction
     finished. Their file names may carry a suffix, e.g. final_report_Jan2026.csv.
+    Without any CSV, the statement PDF(s) for the folder's month are used.
     """
     if (folder / COMPLETION_MARKER).exists():
         source_csv = find_transactions_csv(folder)
         if source_csv is not None:
-            return MonthlyReport(
+            return [MonthlyReport(
                 folder.name, folder / source_csv, month, year, read_completion_time(folder)
-            ), None
+            )], None
 
     source_csv = find_transactions_csv(folder, allow_suffix=True)
     if source_csv is not None:
-        completed_at = datetime.fromtimestamp((folder / source_csv).stat().st_mtime)
-        return MonthlyReport(
-            folder.name, folder / source_csv, month, year, completed_at, KIND_CSV
-        ), None
+        return [MonthlyReport(
+            folder.name, folder / source_csv, month, year,
+            modified_time(folder / source_csv), KIND_CSV,
+        )], None
 
-    # No usable CSV: fall back to the statement PDF in the folder.
-    pdf, reason = find_statement_pdf(folder)
-    if pdf is not None:
-        completed_at = datetime.fromtimestamp(pdf.stat().st_mtime)
-        return MonthlyReport(folder.name, pdf, month, year, completed_at, KIND_PDF), None
+    pdfs, reason = pdfs_for_month(folder, month, year)
+    if pdfs:
+        return [
+            MonthlyReport(folder.name, pdf, month, year, modified_time(pdf), KIND_PDF)
+            for pdf in pdfs
+        ], None
 
-    return None, reason or "no raw_transactions*.csv, final_report*.csv or statement PDF"
+    return [], reason or "no raw_transactions*.csv, final_report*.csv or statement PDF"
 
 
 def collect_statement_pdfs(pdf_folder, year):
     """
-    Find statement PDFs for the given year in a folder (not its subfolders).
+    Find statement PDFs for the given year in a folder and its subfolders.
 
     The month comes from the statement period in the PDF header, or from a
     file name like DB_Bank_Stmt_Apr2024.pdf, as in the monthly workflow.
@@ -174,21 +234,83 @@ def collect_statement_pdfs(pdf_folder, year):
     """
     reports, skipped = [], []
     pdf_folder = Path(pdf_folder)
-    for pdf in sorted(p for p in pdf_folder.iterdir() if p.suffix.lower() == ".pdf"):
-        try:
-            period = extract_statement_folder_name(pdf)
-        except Exception as error:  # damaged or unreadable PDF
-            skipped.append((pdf.name, f"could not be opened: {error}"))
+    for pdf in sorted(p for p in pdf_folder.rglob("*") if is_statement_pdf(p)):
+        name = str(pdf.relative_to(pdf_folder))
+        period = statement_period(pdf)
+        if period is None:
+            skipped.append((name, "no statement period in the header or file name"))
             continue
-        parsed = parse_report_folder_name(period) if period else None
-        if parsed is None:
-            skipped.append((pdf.name, "no statement period in the header or file name"))
+        if period[1] != year:
             continue
-        if parsed[1] != year:
-            continue
-        completed_at = datetime.fromtimestamp(pdf.stat().st_mtime)
-        reports.append(MonthlyReport(pdf.name, pdf, parsed[0], year, completed_at, KIND_PDF))
+        reports.append(MonthlyReport(name, pdf, period[0], year, modified_time(pdf), KIND_PDF))
     return reports, skipped
+
+
+def same_transactions(first, second):
+    columns = REQUIRED_COLUMNS
+    a = first[columns].reset_index(drop=True)
+    b = second[columns].reset_index(drop=True)
+    return a.shape == b.shape and a.astype(str).equals(b.astype(str))
+
+
+def resolve_pdf_candidates(candidates):
+    """
+    Pick one statement among several PDFs for the same month.
+
+    Each PDF is parsed. Copies of the same statement (same transactions,
+    e.g. statement.pdf and statement[1].pdf) count as one; PDFs that yield
+    no transactions are dropped. If different statements remain, the month
+    is ambiguous and none is used, so nothing is double-counted or guessed.
+
+    Returns (chosen or None, skipped).
+    """
+    skipped = []
+    readable = []
+    for report in candidates:
+        try:
+            report.data = read_statement_pdf(report.source)
+        except Exception as error:
+            skipped.append((report.name, f"{report.source.name} could not be read: {error}"))
+            continue
+        if report.data.empty:
+            skipped.append((report.name, f"{report.source.name} has no transactions"))
+            continue
+        readable.append(report)
+
+    if not readable:
+        return None, skipped
+
+    # Prefer an original name over a numbered copy (statement[1].pdf), then
+    # the report folder's own copy, then the newest file.
+    readable.sort(
+        key=lambda r: (
+            not re.search(r"\[\d+\]\.pdf$", r.source.name, flags=re.IGNORECASE),
+            r.source.name.lower().startswith("source_statement"),
+            r.completed_at,
+        ),
+        reverse=True,
+    )
+    chosen = readable[0]
+    different = [r for r in readable[1:] if not same_transactions(chosen.data, r.data)]
+    if different:
+        names = ", ".join(_describe(r) for r in readable)
+        for report in readable:
+            skipped.append((
+                _describe(report),
+                f"{len(readable)} different statements for {chosen.label} ({names}); "
+                "keep only the right one",
+            ))
+        return None, skipped
+
+    for duplicate in readable[1:]:
+        skipped.append((_describe(duplicate), f"same transactions as {_describe(chosen)}"))
+    return chosen, skipped
+
+
+def _describe(report):
+    if report.kind != KIND_PDF or report.name == report.source.name:
+        return report.name
+    return f"{report.name}/{report.source.name}"
 
 
 def collect_monthly_reports(output_root, year, pdf_folder=None):
@@ -198,8 +320,8 @@ def collect_monthly_reports(output_root, year, pdf_folder=None):
     Returns (reports, skipped), where reports is sorted by month and skipped
     is a list of (name, reason) pairs. When a month has several sources, a
     report folder with a completion marker is preferred, then an older
-    report folder with a CSV, then a statement PDF; among equals, the most
-    recent wins.
+    report folder with a CSV, then a statement PDF; among equal folders, the
+    most recent wins. Several PDFs for one month are compared by content.
     """
     output_root = Path(output_root)
     candidates = {}
@@ -218,28 +340,34 @@ def collect_monthly_reports(output_root, year, pdf_folder=None):
         parsed = parse_report_folder_name(folder.name)
         if parsed is None or parsed[1] != year:
             continue
-        report, reason = inspect_report_folder(folder, parsed[0], year)
-        if report is None:
+        reports, reason = inspect_report_folder(folder, parsed[0], year)
+        if not reports:
             skipped.append((folder.name, reason))
             continue
-        candidates.setdefault(report.month, []).append(report)
+        for report in reports:
+            candidates.setdefault(report.month, []).append(report)
 
-    reports = []
+    chosen_reports = []
     for month in sorted(candidates):
-        # A folder with a completion marker beats one without; then newest wins.
-        versions = sorted(candidates[month], key=lambda r: (KIND_RANK[r.kind], r.completed_at))
-        reports.append(versions[-1])
-        for older in versions[:-1]:
-            skipped.append((older.name, f"{versions[-1].name} was used for {older.label}"))
+        best_rank = max(KIND_RANK[r.kind] for r in candidates[month])
+        best = [r for r in candidates[month] if KIND_RANK[r.kind] == best_rank]
+        others = [r for r in candidates[month] if KIND_RANK[r.kind] != best_rank]
 
-    return reports, skipped
+        if best_rank == KIND_RANK[KIND_PDF] and len(best) > 1:
+            chosen, pdf_skipped = resolve_pdf_candidates(best)
+            skipped += pdf_skipped
+            if chosen is None:
+                continue
+        else:
+            best.sort(key=lambda r: r.completed_at)
+            chosen = best[-1]
+            others += best[:-1]
 
+        chosen_reports.append(chosen)
+        for other in others:
+            skipped.append((_describe(other), f"{chosen.name} was used for {chosen.label}"))
 
-REQUIRED_COLUMNS = ["Date", "Description", "Amount"]
-
-
-class ReportFileError(ValueError):
-    """A report folder's transactions CSV cannot be used."""
+    return chosen_reports, skipped
 
 
 def parse_amounts(values):
@@ -298,7 +426,7 @@ def read_statement_pdf(path):
     """Extract transactions from a statement PDF with the monthly parser."""
     df = GermanBankParser(path).extract_data()
     if df.empty:
-        return df
+        return pd.DataFrame(columns=REQUIRED_COLUMNS)
     return df[REQUIRED_COLUMNS].copy()
 
 
@@ -308,14 +436,16 @@ def load_year_transactions(reports, rules):
     combine them into one table with Month and Source_Folder columns.
 
     Returns (transactions, used_reports, failed), where failed lists
-    (folder name, reason) for folders whose CSV could not be read.
+    (name, reason) for sources that could not be read.
     """
     frames = []
     used = []
     failed = []
     for report in reports:
         try:
-            if report.kind == KIND_PDF:
+            if report.data is not None:
+                df = report.data.copy()
+            elif report.kind == KIND_PDF:
                 df = read_statement_pdf(report.source)
             else:
                 df = read_transactions_csv(report.source)

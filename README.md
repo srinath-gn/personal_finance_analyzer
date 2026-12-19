@@ -137,7 +137,11 @@ python annual_review.py 2026
 
 The review reads every completed `output/<Mon> 2026/` folder and writes `output/Annual 2026/`. A folder counts as completed when it has `processing_complete.txt`. Older folders without the marker count when they contain a transactions CSV: `raw_transactions.csv` or `final_report.csv`, also with a suffix such as `raw_transactions_Jan2026.csv`. The raw file is preferred; the summary lists these folders and the file used.
 
-If a month folder has no transactions CSV but contains the statement PDF (`source_statement.pdf`, or a single other PDF), the review reads the PDF with the monthly parser.
+If a month folder has no transactions CSV, the review reads the statement PDF in it with the monthly parser. When the folder holds several PDFs, only those whose statement period (header, else file name) is the folder's month are used; a single PDF whose period cannot be read is still used.
+
+Several PDFs for the same month are compared by their transactions. Copies of one statement, such as `source_statement.pdf` and `source_statement[1].pdf`, count once. If they are different statements, the month is left out and listed with the file names so you can keep only the right one; the review never adds them together or guesses.
+
+Report folder names may also be ones you made by hand for older versions: German or full month names (`Mär 2025`, `Dezember 2025`), no space (`Jan2025`), or `2025-01`.
 
 ### Statement PDFs only
 
@@ -147,7 +151,7 @@ If you have only the monthly statement PDFs, point the review at the folder that
 python annual_review.py 2025 --pdfs "C:\path\to\statements"
 ```
 
-Each PDF's month is read from the statement period in its header, or from a file name such as `DB_Bank_Stmt_Apr2025.pdf`, exactly as in the monthly workflow. PDFs from other years are ignored, and subfolders are not searched. The PDFs are only read: nothing is moved, archived, or written next to them. When a month has both a report folder and a PDF, the report folder is used.
+Each PDF's month is read from the statement period in its header, or from a file name such as `DB_Bank_Stmt_Apr2025.pdf`, exactly as in the monthly workflow. PDFs from other years are ignored. Subfolders are searched too, and temporary files such as `~$name.pdf` are skipped. The PDFs are only read: nothing is moved, archived, or written next to them. When a month has both a report folder and a PDF, the report folder is used.
 
 ### What the review writes
 
