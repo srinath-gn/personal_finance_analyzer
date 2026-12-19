@@ -223,6 +223,22 @@ def statement_date_range(pdf):
     return (start, end) if start <= end else None
 
 
+def normalize_period(start, end):
+    """
+    The bank writes a statement's period from the previous statement's
+    closing day, e.g. "30.11.2024 bis 31.12.2024" for December, while the
+    transactions start on 01.12. A period starting on the last day of a
+    month therefore starts on the next day.
+    """
+    if start < end and (start + timedelta(days=1)).day == 1:
+        start += timedelta(days=1)
+    return start, end
+
+
+def months_spanned(start, end):
+    return (end.year - start.year) * 12 + end.month - start.month + 1
+
+
 def statement_period(pdf):
     """(month, year) from the PDF header or file name, or None if unreadable."""
     try:
@@ -496,6 +512,8 @@ def prepare_statement(source, year):
     if source.kind != KIND_PDF:
         header_pdf = source.folder / "source_statement.pdf"
     period = statement_date_range(header_pdf) if header_pdf.exists() else None
+    if period:
+        period = normalize_period(*period)
     year_start, year_end = date(year, 1, 1), date(year, 12, 31)
     if period and (period[1] < year_start or period[0] > year_end):
         return False
@@ -537,8 +555,8 @@ def select_statements(sources, rules, year):
     """
     Take every day of `year` from exactly one statement.
 
-    Statements are taken longest period first (annual, then half-yearly,
-    quarterly, monthly, shorter). A statement supplies only the days no
+    Statements are taken longest period first, counted in calendar months
+    (annual, then half-yearly, quarterly, monthly). A statement supplies only the days no
     longer statement has covered, so a monthly statement only fills gaps and
     nothing is counted twice. Among equally long statements, a finished
     report folder beats an older one and a PDF, and an original file beats
@@ -566,6 +584,7 @@ def select_statements(sources, rules, year):
 
     ready.sort(
         key=lambda s: (
+            months_spanned(*s.period),
             (s.period[1] - s.period[0]).days,
             KIND_RANK[s.kind],
             not is_numbered_copy(s.source),

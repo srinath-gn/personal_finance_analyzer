@@ -869,6 +869,27 @@ class TestAnnualReview(RulesTestCase):
 
         self.assertEqual(list(monthly["Spending"]), [50.0])
 
+    def test_header_period_starting_on_previous_closing_day_is_one_month(self):
+        from datetime import date
+        with tempfile.TemporaryDirectory() as root:
+            monthly, summary = self.run_with_statements(
+                root,
+                {
+                    "statements/oct.pdf": (date(2024, 9, 30), date(2024, 10, 31), [self.spend("15.10.2024", 10.0)]),
+                    "statements/nov.pdf": (date(2024, 10, 31), date(2024, 11, 30),
+                                           [self.spend("01.11.2024", 20.0), self.spend("30.11.2024", 5.0)]),
+                    "statements/dec.pdf": (date(2024, 11, 30), date(2024, 12, 31), [self.spend("01.12.2024", 30.0)]),
+                    "statements/q4.pdf": (date(2024, 9, 30), date(2024, 12, 31), []),
+                },
+                2024,
+            )
+
+        self.assertEqual(list(monthly["Spending"]), [10.0, 25.0, 30.0])
+        self.assertIn("nov.pdf [PDF, 01.11.2024–30.11.2024]: Nov 2024", summary)
+        self.assertIn("dec.pdf [PDF, 01.12.2024–31.12.2024]: Dec 2024", summary)
+        self.assertNotIn("Sep 2024: 1 of", summary)
+        self.assertNotIn("partly covered", summary)
+
     def test_no_reports_returns_none(self):
         with tempfile.TemporaryDirectory() as root:
             self.assertIsNone(run_annual_review(2026, root, self.rules))

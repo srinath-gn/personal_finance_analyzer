@@ -143,8 +143,8 @@ If a month folder has no transactions CSV, the review reads the statement PDF(s)
 
 The aim is to cover every month of the year exactly once:
 
-- Each statement's period is read from `Kontoauszug vom DD.MM.YYYY bis DD.MM.YYYY` in its header (for a report folder, from its `source_statement.pdf`). Without a readable header, a statement is taken to cover its own month.
-- Statements are used **longest period first**: annual, then half-yearly, then quarterly, then monthly. Each day of the year is taken from exactly one statement, so a monthly statement only fills days that no longer statement covers. Nothing is counted twice.
+- Each statement's period is read from `Kontoauszug vom DD.MM.YYYY bis DD.MM.YYYY` in its header (for a report folder, from its `source_statement.pdf`). The bank starts the period on the previous statement's closing day (`30.11.2024 bis 31.12.2024` for December), so a period starting on the last day of a month is read as starting on the 1st. Without a readable header, a statement is taken to cover its own month.
+- Statements are used **longest period first**, counted in calendar months: annual, then half-yearly, then quarterly, then monthly. Each day of the year is taken from exactly one statement, so a monthly statement only fills days that no longer statement covers. Nothing is counted twice.
 - Statements whose periods do not overlap, such as `01.07.–15.07.` and `16.07.–31.07.`, are both used.
 - A statement that crosses the year, such as `01.07.2025 bis 30.06.2026`, supplies only the part of the year being reviewed.
 - Transactions dated outside their statement's period only fill months that no statement covers.
