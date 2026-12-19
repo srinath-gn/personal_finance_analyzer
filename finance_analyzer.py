@@ -898,8 +898,8 @@ def draw_readable_donut_chart(
     total = values.sum()
 
     if values.empty or total <= 0:
-        ax.text(0.5, 0.5, "No data", ha="center", va="center")
-        ax.set_title(title)
+        ax.text(0.5, 0.5, "No data", ha="center", va="center", fontsize=16)
+        ax.set_title(title, fontsize=18)
         ax.axis("off")
         return
 
@@ -917,7 +917,7 @@ def draw_readable_donut_chart(
             "linewidth": 1,
         },
         textprops={
-            "fontsize": 9,
+            "fontsize": 14,
             "color": "black",
         },
     )
@@ -933,12 +933,12 @@ def draw_readable_donut_chart(
         title="Categories",
         loc="center left",
         bbox_to_anchor=(1.02, 0.5),
-        fontsize=8,
-        title_fontsize=9,
+        fontsize=14,
+        title_fontsize=15,
         frameon=False,
     )
 
-    ax.set_title(title, fontsize=11, pad=14)
+    ax.set_title(title, fontsize=18, pad=14)
     ax.axis("equal")
 
 def draw_income_summary_card(ax, income_sums):
@@ -960,7 +960,7 @@ def draw_income_summary_card(ax, income_sums):
         "Income",
         ha="center",
         va="center",
-        fontsize=15,
+        fontsize=20,
         fontweight="bold",
         transform=ax.transAxes,
     )
@@ -971,7 +971,7 @@ def draw_income_summary_card(ax, income_sums):
         f"€{total_income:,.2f}",
         ha="center",
         va="center",
-        fontsize=23,
+        fontsize=32,
         fontweight="bold",
         color="#2ca02c",
         transform=ax.transAxes,
@@ -983,7 +983,7 @@ def draw_income_summary_card(ax, income_sums):
         category_name,
         ha="center",
         va="center",
-        fontsize=11,
+        fontsize=16,
         wrap=True,
         transform=ax.transAxes,
     )
@@ -994,7 +994,7 @@ def draw_income_summary_card(ax, income_sums):
         "100% of monthly income",
         ha="center",
         va="center",
-        fontsize=9,
+        fontsize=14,
         color="dimgray",
         transform=ax.transAxes,
     )
@@ -1054,7 +1054,7 @@ class FinanceAnalyzer:
 
         fig.suptitle(
             "Monthly Financial Report",
-            fontsize=18,
+            fontsize=26,
             fontweight="bold",
         )
 
@@ -1084,9 +1084,9 @@ class FinanceAnalyzer:
                 "No Income",
                 ha="center",
                 va="center",
-                fontsize=12,
+                fontsize=16,
             )
-            axes[0].set_title("Income (€0.00)")
+            axes[0].set_title("Income (€0.00)", fontsize=18)
             axes[0].axis("off")
 
         # Chart 2: Spending by category
@@ -1128,8 +1128,9 @@ class FinanceAnalyzer:
                 "No Expenditure",
                 ha="center",
                 va="center",
+                fontsize=16,
             )
-            axes[1].set_title("Spending by Category (€0.00)")
+            axes[1].set_title("Spending by Category (€0.00)", fontsize=18)
             axes[1].axis("off")
 
             axes[2].text(
@@ -1138,8 +1139,9 @@ class FinanceAnalyzer:
                 "No Expenditure",
                 ha="center",
                 va="center",
+                fontsize=16,
             )
-            axes[2].set_title("Fixed vs. Adhoc Costs")
+            axes[2].set_title("Fixed vs. Adhoc Costs", fontsize=18)
             axes[2].axis("off")
 
         chart_path = self.output_dir / "financial_report.png"

@@ -19,6 +19,7 @@ Notable changes to this project are documented here.
 - `finance_analyzer.py --no-open` skips opening the chart; `--help` lists the options.
 
 ### Changed
+- Larger text in the monthly and year-end charts (titles, percentages, legends), so the labels stay readable when the image is scaled down; README example charts regenerated.
 - The monthly chart is drawn without a GUI toolkit, so a missing or broken Tcl/Tk no longer stops a run or sends the PDF to `error/`. After a successful run the saved chart opens in the default image viewer instead of a matplotlib window, and the script no longer waits for that window to be closed.
 - README reorganised for new users: quick start, step-by-step Windows installation, getting updates and trying a branch, troubleshooting table, and an example year-end chart.
 

@@ -891,7 +891,7 @@ def draw_annual_chart(year, transactions, monthly, chart_path):
     # so no window toolkit (Tk on Windows) is needed or opened.
     fig = Figure(figsize=(27, 8), layout="constrained")
     axes = fig.subplots(1, 3)
-    fig.suptitle(f"Year-End Review {year}", fontsize=18, fontweight="bold")
+    fig.suptitle(f"Year-End Review {year}", fontsize=26, fontweight="bold")
 
     # Chart 1: income vs spending per month. All twelve months are shown so
     # that a missing month is visible as a gap rather than silently skipped.
@@ -909,9 +909,10 @@ def draw_annual_chart(year, transactions, monthly, chart_path):
     for tick, label in zip(ax.get_xticklabels(), labels):
         if label not in by_month.index:
             tick.set_color("#b0b0b0")
-    ax.set_ylabel("€")
-    ax.set_title("Income vs. Spending by Month (grey = no report)", fontsize=11, pad=14)
-    ax.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.06), ncol=2)
+    ax.set_ylabel("€", fontsize=14)
+    ax.tick_params(labelsize=14)
+    ax.set_title("Income vs. Spending by Month (grey = no report)", fontsize=18, pad=14)
+    ax.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.06), ncol=2, fontsize=14)
     ax.spines[["top", "right"]].set_visible(False)
 
     expenses = transactions[transactions["Group"] == "Expenditure"]
