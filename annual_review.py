@@ -517,6 +517,11 @@ def prepare_statement(source, year):
     year_start, year_end = date(year, 1, 1), date(year, 12, 31)
     if period and (period[1] < year_start or period[0] > year_end):
         return False
+    if period is None and source.year != year:
+        # A next-year statement only matters when its header shows that it
+        # starts in this year (e.g. 01.07.2024 bis 30.06.2025). Without a
+        # readable header it covers its own month, so it is not opened.
+        return False
 
     if source.data is None:
         if source.kind == KIND_PDF:
@@ -527,9 +532,6 @@ def prepare_statement(source, year):
     source.from_header = period is not None
     if period is None:
         period = month_days(source.month, source.year)
-        row_years = {row_period(d, source.month, source.year)[1] for d in source.data["Date"]}
-        if year not in row_years | {source.year}:
-            return False
     source.period = period
     return True
 

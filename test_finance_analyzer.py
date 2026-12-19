@@ -705,23 +705,36 @@ class TestAnnualReview(RulesTestCase):
         self.assertEqual(list(monthly["Month"]), ["Jan 2025", "Feb 2025", "Mar 2025"])
         self.assertIn("Months included: 3 of 12", summary)
 
-    def test_december_rows_in_a_january_statement_count_in_the_right_year(self):
+    def test_next_year_statements_are_only_used_when_their_header_starts_in_the_year(self):
+        from datetime import date
         rows = [("20.12.", "Netflix.com", -13.99), ("10.01.", "Netflix.com", -20.0)]
         with tempfile.TemporaryDirectory() as root:
             write_fake_report(root, "Nov 2025", [SALARY])
-            write_fake_report(root, "Jan 2026", rows)
-            review_2025 = run_annual_review(2025, root, self.rules)
+            write_fake_report(root, "Jan 2026", rows)  # no header: covers Jan 2026 only
+            write_fake_report(root, "Feb 2026", [SALARY])
+            real_read = annual_review.read_transactions_csv
+            opened = []
+
+            def read(path):
+                opened.append(Path(path).parent.name)
+                return real_read(path)
+
+            with mock.patch("annual_review.read_transactions_csv", read):
+                review_2025 = run_annual_review(2025, root, self.rules)
             monthly_2025 = pd.read_csv(review_2025 / "monthly_totals.csv", encoding="utf-8-sig")
-            summary_2025 = (review_2025 / "annual_summary.txt").read_text(encoding="utf-8")
             review_2026 = run_annual_review(2026, root, self.rules)
-            monthly_2026 = pd.read_csv(review_2026 / "monthly_totals.csv", encoding="utf-8-sig")
             summary_2026 = (review_2026 / "annual_summary.txt").read_text(encoding="utf-8")
 
-        self.assertEqual(list(monthly_2025["Month"]), ["Nov 2025", "Dec 2025"])
-        self.assertEqual(monthly_2025.loc[1, "Spending"], 13.99)
-        self.assertIn("Jan 2026 [report, 01.01.2026–31.01.2026, period from transaction dates]: Dec 2025", summary_2025)
-        self.assertEqual(list(monthly_2026["Spending"]), [20.0])
+            # A half-year statement filed in 2026 whose header starts in 2025 is used.
+            half = [self.spend("05.12.2025", 7.0), self.spend("05.01.2026", 9.0)]
+            _, summary_half = self.run_with_statements(
+                root, {"Jun 2026/half.pdf": (date(2025, 7, 1), date(2026, 6, 30), half)}, 2025
+            )
+
+        self.assertEqual(opened, ["Nov 2025"])  # 2026 folders are not opened for 2025
+        self.assertEqual(list(monthly_2025["Month"]), ["Nov 2025"])
         self.assertIn("1 transaction(s) in 2026 statements are dated in another year", summary_2026)
+        self.assertIn("Jun 2026/half.pdf [PDF, 01.07.2025–30.06.2026]: Jul–Dec 2025", summary_half)
 
     def test_negative_amounts_and_empty_category_table(self):
         self.assertEqual(eur(-13.99), "-€13.99")
