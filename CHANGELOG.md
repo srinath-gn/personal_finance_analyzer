@@ -13,6 +13,7 @@ Notable changes to this project are documented here.
 - Year-end review accepts hand-made folder names (`Mär 2025`, `Dezember 2025`, `Jan2025`, `2025-01`), searches `--pdfs` subfolders, and skips temporary PDF files.
 - Year-end review robustness: the Annual folder is replaced safely (an old review stays intact when a file is open in Excel); non-overlapping statements for one month are combined; unrecognized folder names are reported; transactions count in the month of their own date, including December rows on a January statement; clear error for an `OUTPUT_ROOT` that is not a folder; negative amounts print as `-€`; no empty category table; a "Generated on" line.
 - Year-end review picks statements longest period first (annual, half-yearly, quarterly, monthly), takes each day from exactly one statement, lists months where a monthly statement disagrees with the longer one used, and uses only the in-year part of statements that cross the year.
+- Year-end review shows neutral transactions in the summary (totals, per category, largest items with the matched keyword) and lists them in `neutral_transactions.csv`.
 - Tests for the year-end review using made-up report folders.
 
 ## [1.1.1] - 2026-10-19

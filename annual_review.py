@@ -60,12 +60,18 @@ RAW_CSV = "raw_transactions.csv"
 FINAL_CSV = "final_report.csv"
 REQUIRED_COLUMNS = ["Date", "Description", "Amount"]
 
+NEUTRAL_COLUMNS = [
+    "Month", "Date", "Description", "Amount", "Sub-Group",
+    "Matched_By", "Matched_Keyword", "Source_Folder",
+]
+
 OUTPUT_FILES = [
     "annual_transactions.csv",
     "monthly_totals.csv",
     "category_by_month.csv",
     "annual_summary.txt",
     "annual_report.png",
+    "neutral_transactions.csv",
 ]
 
 # How a month's data was found, from most to least trustworthy.
@@ -811,6 +817,30 @@ def build_summary_text(year, monthly, category_table, data, skipped, generated_a
         lines += ["", "WARNING: missing months (totals cover only the months above):"]
         lines += [f"  {month}" for month in gaps]
 
+    neutral = data.transactions[data.transactions["Group"] == "Neutral"]
+    if not neutral.empty:
+        money_in = neutral.loc[neutral["Amount"] > 0, "Amount"].sum()
+        money_out = -neutral.loc[neutral["Amount"] < 0, "Amount"].sum()
+        lines += [
+            "",
+            "Neutral (excluded from totals; check that none of these is a real expense):",
+            f"  {len(neutral)} transaction(s): in {eur(money_in)}, out {eur(money_out)}, "
+            f"net {eur(money_in - money_out)}",
+        ]
+        for category, group in neutral.groupby("Sub-Group"):
+            lines.append(
+                f"  {category}: {len(group)} transaction(s), net {eur(group['Amount'].sum())}"
+            )
+        lines.append("  Largest:")
+        largest = neutral.reindex(neutral["Amount"].abs().sort_values(ascending=False).index).head(5)
+        for _, row in largest.iterrows():
+            keyword = row["Matched_Keyword"] or "-"
+            lines.append(
+                f"    {row['Month']}  {eur(row['Amount'])}  {str(row['Description'])[:60]}"
+                f"  (matched '{keyword}', {row['Matched_By']} rule)"
+            )
+        lines.append("  All neutral transactions are listed in neutral_transactions.csv.")
+
     if data.used:
         lines += ["", "Statements used (longest period first; each day taken from one statement):"]
         for source, months in data.used:
@@ -969,6 +999,11 @@ def run_annual_review(year, output_root, rules, pdf_folder=None):
             staging_dir / "annual_transactions.csv", index=False, encoding="utf-8-sig"
         )
         monthly.to_csv(staging_dir / "monthly_totals.csv", index=False, encoding="utf-8-sig")
+        neutral = transactions[transactions["Group"] == "Neutral"]
+        if not neutral.empty:
+            neutral[NEUTRAL_COLUMNS].to_csv(
+                staging_dir / "neutral_transactions.csv", index=False, encoding="utf-8-sig"
+            )
         if not category_table.empty:
             category_table.to_csv(staging_dir / "category_by_month.csv", encoding="utf-8-sig")
         (staging_dir / "annual_summary.txt").write_text(

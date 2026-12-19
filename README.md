@@ -172,13 +172,14 @@ Each PDF's month is read from the statement period in its header, or from a file
 | `category_by_month.csv` | Spending per category and month, with a yearly total |
 | `annual_summary.txt` | Totals, savings rate, top categories, uncategorized share, missing months |
 | `annual_report.png` | Income vs. spending by month, spending by category, fixed vs. one-time costs |
+| `neutral_transactions.csv` | Every neutral transaction (own-account transfers, deposits) with the keyword and rule that marked it; only written when there are any |
 
 ### How it behaves
 
 - Transactions are re-categorized with your **current** rules, so all months use the same categories even if you added private rules after older months were processed.
 - Each transaction counts in the month of its own date. Rows without a usable date count in the statement's month. A statement covering several months is split across them. Edge days can therefore differ slightly from the monthly reports.
 - When a month was processed more than once, such as `Aug 2026` and `Aug 2026[1]`, the folder with `processing_complete.txt`, then the newest, is used. The others are listed as not used.
-- Neutral transactions are excluded from the totals, as in the monthly report.
+- Neutral transactions are excluded from the totals, as in the monthly report. Because a wrong neutral match silently lowers spending, the summary shows a **Neutral** section (in, out, net, per category, and the largest items with the keyword that matched) and all of them are listed in `neutral_transactions.csv`. If a real expense shows up there, adjust the rule that matched it, for example a private Transfers rule based on your own name, which can also appear in direct-debit references.
 - A folder or PDF that cannot be read is listed under "not used" with the reason; it does not stop the review.
 - Missing months do not stop the review; they are listed as a warning and shown greyed out in the chart.
 - Rerunning the review replaces the files in `Annual YYYY/`; other files you put there are kept. The new files are built first and swapped in at the end. If one of the old files is open, for example in Excel, the review stops with a message and the previous review stays complete. The summary shows when it was generated. Monthly report folders are never changed.

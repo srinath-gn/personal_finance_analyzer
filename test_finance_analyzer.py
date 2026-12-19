@@ -903,6 +903,27 @@ class TestAnnualReview(RulesTestCase):
         self.assertNotIn("Sep 2024: 1 of", summary)
         self.assertNotIn("partly covered", summary)
 
+    def test_neutral_transactions_are_summarized_and_listed(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_fake_report(root, "Jan 2025", [SALARY, NETFLIX, OWN_TRANSFER,
+                                                 ("", "Mietkaution Wohnung Beispielstr.", -1500.0)])
+            review_dir = run_annual_review(2025, root, self.rules)
+            summary = (review_dir / "annual_summary.txt").read_text(encoding="utf-8")
+            neutral = pd.read_csv(review_dir / "neutral_transactions.csv", encoding="utf-8-sig")
+
+            write_fake_report(root, "Jan 2024", [SALARY])
+            review_2024 = run_annual_review(2024, root, self.rules)
+            has_neutral_2024 = (review_2024 / "neutral_transactions.csv").exists()
+
+        self.assertIn("2 transaction(s): in €0.00, out €2,000.00, net -€2,000.00", summary)
+        self.assertIn("Deposits: 1 transaction(s), net -€1,500.00", summary)
+        self.assertIn("Transfers: 1 transaction(s), net -€500.00", summary)
+        self.assertIn("(matched 'mietkaution', public rule)", summary)
+        self.assertEqual(sorted(neutral["Sub-Group"]), ["Deposits", "Transfers"])
+        self.assertIn("Matched_Keyword", neutral.columns)
+        self.assertFalse(has_neutral_2024)
+        self.assertIn("Total spending:  €13.99", summary)  # still excluded from totals
+
     def test_no_reports_returns_none(self):
         with tempfile.TemporaryDirectory() as root:
             self.assertIsNone(run_annual_review(2026, root, self.rules))
