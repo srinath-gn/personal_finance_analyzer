@@ -61,6 +61,7 @@ The examples in this README use Windows PowerShell.
 personal_finance_analyzer/
 ├── finance_analyzer.py
 ├── categorizer.py
+├── annual_review.py
 ├── test_finance_analyzer.py
 ├── config_example.py
 ├── requirements.txt
@@ -125,6 +126,62 @@ If the month's folder already exists, the script asks you to choose:
 - `O` — overwrite the existing report folder after typing `YES`. This deletes its existing contents.
 - `C` — cancel; the input PDF stays in the inbox.
 - `N` — create a numbered folder such as `Aug 2026[1]` or `Aug 2026[2]`.
+
+## Year-end review
+
+Once a year's monthly reports exist, create an annual summary:
+
+```powershell
+python annual_review.py 2026
+```
+
+The review reads every completed `output/<Mon> 2026/` folder and writes `output/Annual 2026/`. A folder counts as completed when it has `processing_complete.txt`. Older folders without the marker count when they contain a transactions CSV: `raw_transactions.csv` or `final_report.csv`, also with a suffix such as `raw_transactions_Jan2026.csv`. The raw file is preferred; the summary lists these folders and the file used.
+
+If a month folder has no transactions CSV, the review reads the statement PDF(s) in it with the monthly parser. Every PDF in a folder counts as a statement for the period in its own header, even if it was filed in another month's folder.
+
+### Monthly, quarterly, half-yearly and annual statements
+
+The aim is to cover every month of the year exactly once:
+
+- Each statement's period is read from `Kontoauszug vom DD.MM.YYYY bis DD.MM.YYYY` in its header (for a report folder, from its `source_statement.pdf`). Without a readable header, a statement is taken to cover its own month.
+- Statements are used **longest period first**: annual, then half-yearly, then quarterly, then monthly. Each day of the year is taken from exactly one statement, so a monthly statement only fills days that no longer statement covers. Nothing is counted twice.
+- Statements whose periods do not overlap, such as `01.07.–15.07.` and `16.07.–31.07.`, are both used.
+- A statement that crosses the year, such as `01.07.2025 bis 30.06.2026`, supplies only the part of the year being reviewed.
+- Transactions dated outside their statement's period only fill months that no statement covers.
+- When a longer statement wins over a monthly one, the review compares their totals for that month and lists any difference under **Check: statements disagree**, so you can see which is right.
+- Among statements with the same period, a finished report folder beats an older one and a PDF, an original file beats a numbered copy (`statement[1].pdf`), and then the newest wins. Exact copies are listed as "same transactions as".
+
+Report folder names may also be ones you made by hand for older versions: German or full month names (`Mär 2025`, `Dezember 2025`), no space (`Jan2025`), or `2025-01`. A folder with the year in its name and report files inside, but a name that is not recognized (such as `Feb 2025 - Copy`), is listed in the summary with a hint to rename it.
+
+### Statement PDFs only
+
+If you have only the monthly statement PDFs, point the review at the folder that holds them:
+
+```powershell
+python annual_review.py 2025 --pdfs "C:\path\to\statements"
+```
+
+Each PDF's month is read from the statement period in its header, or from a file name such as `DB_Bank_Stmt_Apr2025.pdf`, exactly as in the monthly workflow. PDFs from other years are ignored. Subfolders are searched too, and temporary files such as `~$name.pdf` are skipped. The PDFs are only read: nothing is moved, archived, or written next to them. When a month has both a report folder and a PDF, the report folder is used.
+
+### What the review writes
+
+| File | Contents |
+|---|---|
+| `annual_transactions.csv` | All transactions of the year with `Month` and `Source_Folder` columns |
+| `monthly_totals.csv` | Income, spending, net and savings rate per month |
+| `category_by_month.csv` | Spending per category and month, with a yearly total |
+| `annual_summary.txt` | Totals, savings rate, top categories, uncategorized share, missing months |
+| `annual_report.png` | Income vs. spending by month, spending by category, fixed vs. one-time costs |
+
+### How it behaves
+
+- Transactions are re-categorized with your **current** rules, so all months use the same categories even if you added private rules after older months were processed.
+- Each transaction counts in the month of its own date. Rows without a usable date count in the statement's month. A statement covering several months is split across them. Edge days can therefore differ slightly from the monthly reports.
+- When a month was processed more than once, such as `Aug 2026` and `Aug 2026[1]`, the folder with `processing_complete.txt`, then the newest, is used. The others are listed as not used.
+- Neutral transactions are excluded from the totals, as in the monthly report.
+- A folder or PDF that cannot be read is listed under "not used" with the reason; it does not stop the review.
+- Missing months do not stop the review; they are listed as a warning and shown greyed out in the chart.
+- Rerunning the review replaces the files in `Annual YYYY/`; other files you put there are kept. The new files are built first and swapped in at the end. If one of the old files is open, for example in Excel, the review stops with a message and the previous review stays complete. The summary shows when it was generated. Monthly report folders are never changed.
 
 ## Output
 

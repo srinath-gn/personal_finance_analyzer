@@ -2,6 +2,19 @@
 
 Notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Added
+- Year-end review: `python annual_review.py YYYY` combines the year's completed monthly reports into `output/Annual YYYY/` with a combined transactions CSV, monthly totals, category-by-month table, text summary and chart.
+- The year-end review also counts older report folders without a completion marker when they contain a transactions CSV, including suffixed names such as `raw_transactions_Jan2026.csv`.
+- A report folder whose CSV cannot be read (missing columns, unreadable amounts) is listed as not used instead of stopping the review. Older CSVs in Windows encoding (cp1252) and amounts in German format (`-1.234,56`) are read.
+- The year-end review works from statement PDFs alone: `--pdfs FOLDER` reads a folder of monthly statement PDFs, and a month folder without a CSV is read from its PDF. Report folders take priority over PDFs for the same month.
+- Year-end review with several PDFs for one month: a folder uses the PDF whose statement period matches its month; identical copies count once; different statements for the same month are listed instead of guessed.
+- Year-end review accepts hand-made folder names (`Mär 2025`, `Dezember 2025`, `Jan2025`, `2025-01`), searches `--pdfs` subfolders, and skips temporary PDF files.
+- Year-end review robustness: the Annual folder is replaced safely (an old review stays intact when a file is open in Excel); non-overlapping statements for one month are combined; unrecognized folder names are reported; transactions count in the month of their own date, including December rows on a January statement; clear error for an `OUTPUT_ROOT` that is not a folder; negative amounts print as `-€`; no empty category table; a "Generated on" line.
+- Year-end review picks statements longest period first (annual, half-yearly, quarterly, monthly), takes each day from exactly one statement, lists months where a monthly statement disagrees with the longer one used, and uses only the in-year part of statements that cross the year.
+- Tests for the year-end review using made-up report folders.
+
 ## [1.1.1] - 2026-10-19
 
 ### Added
