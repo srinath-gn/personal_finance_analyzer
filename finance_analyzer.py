@@ -11,7 +11,6 @@ from setup_check import require_setup
 require_setup()
 
 import argparse
-import os
 import subprocess
 import sys
 
@@ -1161,7 +1160,12 @@ def open_with_default_app(path):
     """Open a file in the system's default viewer. Failing to open is not an error."""
     try:
         if sys.platform.startswith("win"):
-            os.startfile(path)  # noqa: S606 - local file the tool just wrote
+            # os.startfile can be dropped by Windows when this script exits
+            # right after it, so hand the opening to a separate "start".
+            subprocess.Popen(
+                ["cmd", "/c", "start", "", str(path)],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
         elif sys.platform == "darwin":
             subprocess.Popen(["open", str(path)])
         else:
