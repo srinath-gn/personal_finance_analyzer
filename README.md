@@ -135,7 +135,7 @@ Once a year's monthly reports exist, create an annual summary:
 python annual_review.py 2026
 ```
 
-The review reads every completed `output/<Mon> 2026/` folder (one with `processing_complete.txt`) and writes `output/Annual 2026/`:
+The review reads every completed `output/<Mon> 2026/` folder and writes `output/Annual 2026/`. A folder counts as completed when it has `processing_complete.txt`. Reports made with v1.0, which wrote no marker, count when they contain `financial_report.png` and a transactions CSV (`raw_transactions.csv`, or `final_report.csv` when v1.0 ran without `--save-raw-csv`); the summary lists them.
 
 | File | Contents |
 |---|---|

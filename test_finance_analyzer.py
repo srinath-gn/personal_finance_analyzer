@@ -250,6 +250,18 @@ def write_fake_report(output_root, folder_name, rows, completed_at="2026-06-01 1
     return folder
 
 
+def write_legacy_report(output_root, folder_name, rows, with_chart=True):
+    """A made-up v1.0-style folder: final_report.csv (+ chart), no marker, no raw CSV."""
+    folder = Path(output_root) / folder_name
+    folder.mkdir(parents=True)
+    df = pd.DataFrame(rows, columns=["Date", "Description", "Amount"])
+    df["Sub-Group"] = "Old Category"
+    df.to_csv(folder / "final_report.csv", index=False)
+    if with_chart:
+        (folder / "financial_report.png").write_bytes(b"fake png")
+    return folder
+
+
 SALARY = ("01.01.2026", "Gehalt Beispiel GmbH", 3000.0)
 NETFLIX = ("05.01.2026", "Netflix.com", -13.99)
 OWN_TRANSFER = ("06.01.2026", "Umbuchung eigenes Konto", -500.0)
@@ -318,6 +330,25 @@ class TestAnnualReview(RulesTestCase):
 
         self.assertEqual(before.loc[0, "Sub-Group"], "Other")
         self.assertEqual(after.loc[0, "Sub-Group"], "Dining")
+
+    def test_legacy_v1_folder_without_marker_is_used(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_legacy_report(root, "Jan 2026", [SALARY, NETFLIX])
+            write_legacy_report(root, "Feb 2026", [SALARY], with_chart=False)
+            write_fake_report(root, "Mar 2026", [SALARY, NETFLIX])
+
+            reports, skipped = collect_monthly_reports(root, 2026)
+            review_dir = run_annual_review(2026, root, self.rules)
+            transactions = pd.read_csv(review_dir / "annual_transactions.csv", encoding="utf-8-sig")
+            summary = (review_dir / "annual_summary.txt").read_text(encoding="utf-8")
+
+        self.assertEqual([r.folder.name for r in reports], ["Jan 2026", "Mar 2026"])
+        self.assertTrue(reports[0].legacy)
+        self.assertEqual(reports[0].source_csv, "final_report.csv")
+        self.assertIn("Feb 2026", dict(skipped))
+        self.assertNotIn("Old Category", set(transactions["Sub-Group"]))
+        self.assertIn("Subscriptions", set(transactions["Sub-Group"]))
+        self.assertIn("Older reports without a completion marker", summary)
 
     def test_no_reports_returns_none(self):
         with tempfile.TemporaryDirectory() as root:

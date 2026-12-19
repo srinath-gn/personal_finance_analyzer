@@ -42,6 +42,8 @@ REPORT_FOLDER_PATTERN = re.compile(
 
 COMPLETION_MARKER = "processing_complete.txt"
 RAW_CSV = "raw_transactions.csv"
+FINAL_CSV = "final_report.csv"
+CHART_FILE = "financial_report.png"
 
 
 @dataclass
@@ -50,6 +52,8 @@ class MonthlyReport:
     month: int
     year: int
     completed_at: datetime
+    source_csv: str = RAW_CSV
+    legacy: bool = False
 
     @property
     def label(self) -> str:
@@ -74,6 +78,40 @@ def read_completion_time(folder):
     return datetime.fromtimestamp(marker.stat().st_mtime)
 
 
+def find_transactions_csv(folder):
+    """Prefer raw_transactions.csv; v1.0 only wrote it with --save-raw-csv."""
+    for name in (RAW_CSV, FINAL_CSV):
+        if (Path(folder) / name).exists():
+            return name
+    return None
+
+
+def inspect_report_folder(folder, month, year):
+    """
+    Return (MonthlyReport, None) for a usable folder, or (None, reason).
+
+    Folders from v1.1.0 onward are complete when processing_complete.txt
+    exists. v1.0 wrote no marker; there the chart, which was saved last,
+    shows that the run finished.
+    """
+    source_csv = find_transactions_csv(folder)
+
+    if (folder / COMPLETION_MARKER).exists():
+        if source_csv is None:
+            return None, f"neither {RAW_CSV} nor {FINAL_CSV} was found"
+        return MonthlyReport(folder, month, year, read_completion_time(folder), source_csv), None
+
+    chart = folder / CHART_FILE
+    if chart.exists() and source_csv is not None:
+        completed_at = datetime.fromtimestamp(chart.stat().st_mtime)
+        return MonthlyReport(folder, month, year, completed_at, source_csv, legacy=True), None
+
+    return None, (
+        f"processing did not complete (no {COMPLETION_MARKER}, "
+        f"and no {CHART_FILE} with a transactions CSV)"
+    )
+
+
 def collect_monthly_reports(output_root, year):
     """
     Find one completed report folder per month of the given year.
@@ -95,16 +133,11 @@ def collect_monthly_reports(output_root, year):
         parsed = parse_report_folder_name(folder.name)
         if parsed is None or parsed[1] != year:
             continue
-        if not (folder / COMPLETION_MARKER).exists():
-            skipped.append((folder.name, "processing did not complete"))
+        report, reason = inspect_report_folder(folder, parsed[0], year)
+        if report is None:
+            skipped.append((folder.name, reason))
             continue
-        if not (folder / RAW_CSV).exists():
-            skipped.append((folder.name, f"{RAW_CSV} is missing"))
-            continue
-
-        month, _ = parsed
-        report = MonthlyReport(folder, month, year, read_completion_time(folder))
-        candidates.setdefault(month, []).append(report)
+        candidates.setdefault(report.month, []).append(report)
 
     reports = []
     for month in sorted(candidates):
@@ -126,7 +159,8 @@ def load_year_transactions(reports, rules):
     frames = []
     for report in reports:
         df = pd.read_csv(
-            report.folder / RAW_CSV,
+            report.folder / report.source_csv,
+            usecols=["Date", "Description", "Amount"],
             encoding="utf-8-sig",
             dtype={"Date": str, "Description": str},
             keep_default_na=False,
@@ -238,6 +272,11 @@ def build_summary_text(year, transactions, monthly, category_table, reports, ski
     if gaps:
         lines += ["", "WARNING: missing months (totals cover only the months above):"]
         lines += [f"  {month}" for month in gaps]
+
+    legacy = [r for r in reports if r.legacy]
+    if legacy:
+        lines += ["", "Older reports without a completion marker (counted because their chart exists):"]
+        lines += [f"  {r.folder.name} (from {r.source_csv})" for r in legacy]
 
     if skipped:
         lines += ["", "Report folders not used:"]
