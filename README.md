@@ -1,4 +1,4 @@
-# 🇩🇪 German Personal Finance Analyzer
+# German Personal Finance Analyzer
 
 Turn German bank-statement PDFs into monthly financial reports on your own computer. The tool extracts and categorizes transactions, creates CSV reports and charts, and keeps processing local.
 
@@ -30,7 +30,7 @@ Categories are configurable through public JSON rules and optional private merch
 If Python and Git are already installed, these commands set everything up and create your first report (Windows PowerShell):
 
 ```powershell
-git clone https://github.com/srinath-gn/personal_finance_analyzer.git
+git clone https://github.com/srinath-gn/personal_finance_analyzer
 cd personal_finance_analyzer
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -80,7 +80,7 @@ If this opens the Microsoft Store or says the command is not found, try `py --ve
 With Git:
 
 ```powershell
-git clone https://github.com/srinath-gn/personal_finance_analyzer.git
+git clone https://github.com/srinath-gn/personal_finance_analyzer
 cd personal_finance_analyzer
 ```
 
