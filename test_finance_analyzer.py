@@ -377,6 +377,37 @@ class TestAnnualReview(RulesTestCase):
         self.assertEqual([r.folder.name for r in reports], ["Oct 2026"])
         self.assertIn("Oct 2026[1]", dict(skipped))
 
+    def test_unreadable_folder_is_skipped_not_fatal(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_fake_report(root, "Jan 2025", [SALARY, NETFLIX])
+            bad = Path(root) / "Feb 2025"
+            bad.mkdir()
+            (bad / "raw_transactions.csv").write_text("Datum,Text,Betrag\n01.02.2025,X,1\n", encoding="utf-8")
+
+            review_dir = run_annual_review(2025, root, self.rules)
+            summary = (review_dir / "annual_summary.txt").read_text(encoding="utf-8")
+
+        self.assertIn("Months included: 1 of 12", summary)
+        self.assertIn("Feb 2025: raw_transactions.csv has no Date, Description, Amount column", summary)
+        self.assertIn("  Feb 2025\n", summary)  # listed as missing
+
+    def test_cp1252_file_and_german_amounts_are_read(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root) / "Mar 2024"
+            folder.mkdir()
+            (folder / "raw_transactions.csv").write_bytes(
+                "Date,Description,Amount\n"
+                "01.03.2024,Gehalt Beispiel GmbH,\"3.000,00\"\n"
+                "02.03.2024,Bäckerei Müller,\"-4,50\"\n".encode("cp1252")
+            )
+            review_dir = run_annual_review(2024, root, self.rules)
+            monthly = pd.read_csv(review_dir / "monthly_totals.csv", encoding="utf-8-sig")
+            transactions = pd.read_csv(review_dir / "annual_transactions.csv", encoding="utf-8-sig")
+
+        self.assertEqual(monthly.loc[0, "Income"], 3000.0)
+        self.assertEqual(monthly.loc[0, "Spending"], 4.5)
+        self.assertIn("Bäckerei Müller", set(transactions["Description"]))
+
     def test_no_reports_returns_none(self):
         with tempfile.TemporaryDirectory() as root:
             self.assertIsNone(run_annual_review(2026, root, self.rules))

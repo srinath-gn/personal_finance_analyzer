@@ -162,23 +162,85 @@ def collect_monthly_reports(output_root, year):
     return reports, skipped
 
 
+REQUIRED_COLUMNS = ["Date", "Description", "Amount"]
+
+
+class ReportFileError(ValueError):
+    """A report folder's transactions CSV cannot be used."""
+
+
+def parse_amounts(values):
+    """Read amounts written as numbers (-13.99) or in German format (-1.234,56)."""
+    numeric = pd.to_numeric(values, errors="coerce")
+    if numeric.isna().any():
+        german = (
+            values.astype(str)
+            .str.replace("€", "", regex=False)
+            .str.replace("EUR", "", regex=False)
+            .str.replace(" ", "", regex=False)
+            .str.replace(".", "", regex=False)
+            .str.replace(",", ".", regex=False)
+        )
+        numeric = numeric.fillna(pd.to_numeric(german, errors="coerce"))
+    if numeric.isna().any():
+        bad = values[numeric.isna()].iloc[0]
+        raise ReportFileError(f"amount {bad!r} could not be read as a number")
+    return numeric
+
+
+def read_transactions_csv(path):
+    """
+    Read Date, Description and Amount from a report CSV. Older files may be
+    saved in the Windows encoding (cp1252) instead of UTF-8.
+    """
+    last_error = None
+    for encoding in ("utf-8-sig", "cp1252"):
+        try:
+            df = pd.read_csv(
+                path,
+                encoding=encoding,
+                dtype={"Date": str, "Description": str},
+                keep_default_na=False,
+            )
+            break
+        except UnicodeDecodeError as error:
+            last_error = error
+    else:
+        raise ReportFileError(f"{path.name} could not be decoded: {last_error}")
+
+    missing = [column for column in REQUIRED_COLUMNS if column not in df.columns]
+    if missing:
+        raise ReportFileError(
+            f"{path.name} has no {', '.join(missing)} column "
+            f"(found: {', '.join(map(str, df.columns))})"
+        )
+
+    df = df[REQUIRED_COLUMNS].copy()
+    if not df.empty:
+        df["Amount"] = parse_amounts(df["Amount"])
+    return df
+
+
 def load_year_transactions(reports, rules):
     """
-    Re-categorize each month's raw transactions with the current rules and
+    Re-categorize each month's transactions with the current rules and
     combine them into one table with Month and Source_Folder columns.
+
+    Returns (transactions, used_reports, failed), where failed lists
+    (folder name, reason) for folders whose CSV could not be read.
     """
     frames = []
+    used = []
+    failed = []
     for report in reports:
-        df = pd.read_csv(
-            report.folder / report.source_csv,
-            usecols=["Date", "Description", "Amount"],
-            encoding="utf-8-sig",
-            dtype={"Date": str, "Description": str},
-            keep_default_na=False,
-        )
-        if df.empty:
+        try:
+            df = read_transactions_csv(report.folder / report.source_csv)
+        except (ReportFileError, pd.errors.ParserError, OSError) as error:
+            failed.append((report.folder.name, str(error)))
             continue
-        df["Amount"] = pd.to_numeric(df["Amount"])
+        if df.empty:
+            failed.append((report.folder.name, f"{report.source_csv} has no transactions"))
+            continue
 
         analyzer = FinanceAnalyzer(df, report.folder, rules)
         analyzer.categorize()
@@ -188,10 +250,11 @@ def load_year_transactions(reports, rules):
         month_df.insert(1, "Month_Number", report.month)
         month_df["Source_Folder"] = report.folder.name
         frames.append(month_df)
+        used.append(report)
 
     if not frames:
-        return pd.DataFrame()
-    return pd.concat(frames, ignore_index=True)
+        return pd.DataFrame(), used, failed
+    return pd.concat(frames, ignore_index=True), used, failed
 
 
 def build_monthly_totals(transactions):
@@ -360,7 +423,8 @@ def run_annual_review(year, output_root, rules):
     if not reports:
         return None
 
-    transactions = load_year_transactions(reports, rules)
+    transactions, reports, failed = load_year_transactions(reports, rules)
+    skipped = skipped + failed
     if transactions.empty:
         return None
 
