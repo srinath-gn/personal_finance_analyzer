@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import pandas as pd
@@ -407,6 +408,80 @@ class TestAnnualReview(RulesTestCase):
         self.assertEqual(monthly.loc[0, "Income"], 3000.0)
         self.assertEqual(monthly.loc[0, "Spending"], 4.5)
         self.assertIn("Bäckerei Müller", set(transactions["Description"]))
+
+    # --- Statement PDFs only (the parser is mocked; no real PDFs are used) ---
+
+    @staticmethod
+    def fake_parser(rows_by_file):
+        """A stand-in for GermanBankParser that returns made-up rows per file name."""
+        class FakeParser:
+            def __init__(self, path):
+                self.path = Path(path)
+
+            def extract_data(self):
+                rows = rows_by_file.get(self.path.name, [])
+                return pd.DataFrame(rows, columns=["Date", "Description", "Amount"])
+        return FakeParser
+
+    def test_report_folder_with_only_a_pdf_is_read_from_the_pdf(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root) / "Apr 2025"
+            folder.mkdir()
+            (folder / "Kontoauszug_April.pdf").write_bytes(b"%PDF fake")
+            parser = self.fake_parser({"Kontoauszug_April.pdf": [SALARY, NETFLIX]})
+
+            with mock.patch("annual_review.GermanBankParser", parser):
+                review_dir = run_annual_review(2025, root, self.rules)
+            monthly = pd.read_csv(review_dir / "monthly_totals.csv", encoding="utf-8-sig")
+            summary = (review_dir / "annual_summary.txt").read_text(encoding="utf-8")
+
+        self.assertEqual(list(monthly["Month"]), ["Apr 2025"])
+        self.assertEqual(monthly.loc[0, "Spending"], 13.99)
+        self.assertIn("Months read directly from the statement PDF:", summary)
+        self.assertIn("Apr 2025: Apr 2025 (Kontoauszug_April.pdf)", summary)
+
+    def test_pdf_folder_gives_review_without_any_report_folders(self):
+        periods = {"stmt_a.pdf": "Jan 2024", "stmt_b.pdf": "Feb 2024", "other.pdf": "Jan 2023", "scan.pdf": None}
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as pdfs:
+            for name in periods:
+                (Path(pdfs) / name).write_bytes(b"%PDF fake")
+            parser = self.fake_parser({"stmt_a.pdf": [SALARY, NETFLIX], "stmt_b.pdf": [SALARY]})
+
+            with mock.patch("annual_review.GermanBankParser", parser), mock.patch(
+                "annual_review.extract_statement_folder_name", lambda p: periods[Path(p).name]
+            ):
+                review_dir = run_annual_review(2024, Path(root) / "output", self.rules, pdfs)
+            transactions = pd.read_csv(review_dir / "annual_transactions.csv", encoding="utf-8-sig")
+            summary = (review_dir / "annual_summary.txt").read_text(encoding="utf-8")
+
+        self.assertEqual(sorted(set(transactions["Month"])), ["Feb 2024", "Jan 2024"])
+        self.assertEqual(set(transactions["Source_Folder"]), {"stmt_a.pdf", "stmt_b.pdf"})
+        self.assertIn("scan.pdf: no statement period in the header or file name", summary)
+        self.assertNotIn("other.pdf", summary)
+
+    def test_report_folder_wins_over_pdf_for_the_same_month(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as pdfs:
+            write_fake_report(root, "Jan 2024", [SALARY])
+            (Path(pdfs) / "jan.pdf").write_bytes(b"%PDF fake")
+            with mock.patch("annual_review.extract_statement_folder_name", lambda p: "Jan 2024"):
+                reports, skipped = collect_monthly_reports(root, 2024, pdfs)
+
+        self.assertEqual([r.name for r in reports], ["Jan 2024"])
+        self.assertEqual(dict(skipped)["jan.pdf"], "Jan 2024 was used for Jan 2024")
+
+    def test_pdf_without_transactions_is_listed_not_fatal(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_fake_report(root, "Jan 2025", [SALARY])
+            folder = Path(root) / "Feb 2025"
+            folder.mkdir()
+            (folder / "source_statement.pdf").write_bytes(b"%PDF fake")
+
+            with mock.patch("annual_review.GermanBankParser", self.fake_parser({})):
+                review_dir = run_annual_review(2025, root, self.rules)
+            summary = (review_dir / "annual_summary.txt").read_text(encoding="utf-8")
+
+        self.assertIn("Months included: 1 of 12", summary)
+        self.assertIn("Feb 2025: source_statement.pdf has no transactions", summary)
 
     def test_no_reports_returns_none(self):
         with tempfile.TemporaryDirectory() as root:

@@ -8,6 +8,7 @@ Notable changes to this project are documented here.
 - Year-end review: `python annual_review.py YYYY` combines the year's completed monthly reports into `output/Annual YYYY/` with a combined transactions CSV, monthly totals, category-by-month table, text summary and chart.
 - The year-end review also counts older report folders without a completion marker when they contain a transactions CSV, including suffixed names such as `raw_transactions_Jan2026.csv`.
 - A report folder whose CSV cannot be read (missing columns, unreadable amounts) is listed as not used instead of stopping the review. Older CSVs in Windows encoding (cp1252) and amounts in German format (`-1.234,56`) are read.
+- The year-end review works from statement PDFs alone: `--pdfs FOLDER` reads a folder of monthly statement PDFs, and a month folder without a CSV is read from its PDF. Report folders take priority over PDFs for the same month.
 - Tests for the year-end review using made-up report folders.
 
 ## [1.1.1] - 2026-10-19

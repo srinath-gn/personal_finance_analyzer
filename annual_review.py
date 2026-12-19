@@ -2,13 +2,15 @@
 Year-end review for the Personal Finance Analyzer.
 
 Reads the monthly report folders that finance_analyzer.py already created,
-re-categorizes every month with the current category rules, and writes an
-annual summary to OUTPUT_ROOT/"Annual YYYY".
+and optionally a folder of statement PDFs, re-categorizes every month with
+the current category rules, and writes an annual summary to
+OUTPUT_ROOT/"Annual YYYY".
 
 Usage:
     python annual_review.py 2026
+    python annual_review.py 2025 --pdfs "C:\\path\\to\\statements"
 
-Nothing leaves the computer; the review only reads local report folders.
+Nothing leaves the computer; the review only reads local files.
 """
 import argparse
 import re
@@ -26,7 +28,9 @@ from finance_analyzer import (
     PRIVATE_RULES_FILE,
     PUBLIC_RULES_FILE,
     FinanceAnalyzer,
+    GermanBankParser,
     draw_readable_donut_chart,
+    extract_statement_folder_name,
 )
 
 MONTH_ABBREVIATIONS = [
@@ -45,18 +49,37 @@ RAW_CSV = "raw_transactions.csv"
 FINAL_CSV = "final_report.csv"
 
 
+# How a month's data was found, from most to least trustworthy.
+KIND_COMPLETE = "complete"  # report folder with processing_complete.txt
+KIND_CSV = "csv"            # older report folder with a transactions CSV only
+KIND_PDF = "pdf"            # statement PDF, read with the monthly parser
+KIND_RANK = {KIND_COMPLETE: 2, KIND_CSV: 1, KIND_PDF: 0}
+
+
 @dataclass
 class MonthlyReport:
-    folder: Path
+    name: str               # folder or PDF name shown in the summary
+    source: Path            # file the transactions are read from
     month: int
     year: int
     completed_at: datetime
-    source_csv: str = RAW_CSV
-    legacy: bool = False
+    kind: str = KIND_COMPLETE
 
     @property
     def label(self) -> str:
         return f"{MONTH_ABBREVIATIONS[self.month - 1]} {self.year}"
+
+    @property
+    def folder(self) -> Path:
+        return self.source.parent
+
+    @property
+    def source_csv(self) -> str:
+        return self.source.name
+
+    @property
+    def legacy(self) -> bool:
+        return self.kind != KIND_COMPLETE
 
 
 def parse_report_folder_name(name):
@@ -96,6 +119,19 @@ def find_transactions_csv(folder, allow_suffix=False):
     return None
 
 
+def find_statement_pdf(folder):
+    """Return the statement PDF in a report folder, or (None, reason)."""
+    folder = Path(folder)
+    if (folder / "source_statement.pdf").exists():
+        return folder / "source_statement.pdf", None
+    pdfs = sorted(p for p in folder.iterdir() if p.suffix.lower() == ".pdf")
+    if len(pdfs) == 1:
+        return pdfs[0], None
+    if len(pdfs) > 1:
+        return None, f"several PDFs and no transactions CSV ({', '.join(p.name for p in pdfs)})"
+    return None, None
+
+
 def inspect_report_folder(folder, month, year):
     """
     Return (MonthlyReport, None) for a usable folder, or (None, reason).
@@ -107,37 +143,76 @@ def inspect_report_folder(folder, month, year):
     """
     if (folder / COMPLETION_MARKER).exists():
         source_csv = find_transactions_csv(folder)
-        if source_csv is None:
-            return None, f"neither {RAW_CSV} nor {FINAL_CSV} was found"
-        return MonthlyReport(folder, month, year, read_completion_time(folder), source_csv), None
+        if source_csv is not None:
+            return MonthlyReport(
+                folder.name, folder / source_csv, month, year, read_completion_time(folder)
+            ), None
 
     source_csv = find_transactions_csv(folder, allow_suffix=True)
     if source_csv is not None:
         completed_at = datetime.fromtimestamp((folder / source_csv).stat().st_mtime)
-        return MonthlyReport(folder, month, year, completed_at, source_csv, legacy=True), None
+        return MonthlyReport(
+            folder.name, folder / source_csv, month, year, completed_at, KIND_CSV
+        ), None
 
-    return None, (
-        f"no {COMPLETION_MARKER} and no raw_transactions*.csv or final_report*.csv"
-    )
+    # No usable CSV: fall back to the statement PDF in the folder.
+    pdf, reason = find_statement_pdf(folder)
+    if pdf is not None:
+        completed_at = datetime.fromtimestamp(pdf.stat().st_mtime)
+        return MonthlyReport(folder.name, pdf, month, year, completed_at, KIND_PDF), None
+
+    return None, reason or "no raw_transactions*.csv, final_report*.csv or statement PDF"
 
 
-def collect_monthly_reports(output_root, year):
+def collect_statement_pdfs(pdf_folder, year):
     """
-    Find one completed report folder per month of the given year.
+    Find statement PDFs for the given year in a folder (not its subfolders).
+
+    The month comes from the statement period in the PDF header, or from a
+    file name like DB_Bank_Stmt_Apr2024.pdf, as in the monthly workflow.
+    Returns (reports, skipped).
+    """
+    reports, skipped = [], []
+    pdf_folder = Path(pdf_folder)
+    for pdf in sorted(p for p in pdf_folder.iterdir() if p.suffix.lower() == ".pdf"):
+        try:
+            period = extract_statement_folder_name(pdf)
+        except Exception as error:  # damaged or unreadable PDF
+            skipped.append((pdf.name, f"could not be opened: {error}"))
+            continue
+        parsed = parse_report_folder_name(period) if period else None
+        if parsed is None:
+            skipped.append((pdf.name, "no statement period in the header or file name"))
+            continue
+        if parsed[1] != year:
+            continue
+        completed_at = datetime.fromtimestamp(pdf.stat().st_mtime)
+        reports.append(MonthlyReport(pdf.name, pdf, parsed[0], year, completed_at, KIND_PDF))
+    return reports, skipped
+
+
+def collect_monthly_reports(output_root, year, pdf_folder=None):
+    """
+    Find one source per month of the given year.
 
     Returns (reports, skipped), where reports is sorted by month and skipped
-    is a list of (folder name, reason) pairs. When a month was processed more
-    than once, a folder with a completion marker is preferred, then the most
-    recently completed one.
+    is a list of (name, reason) pairs. When a month has several sources, a
+    report folder with a completion marker is preferred, then an older
+    report folder with a CSV, then a statement PDF; among equals, the most
+    recent wins.
     """
     output_root = Path(output_root)
     candidates = {}
     skipped = []
 
-    if not output_root.exists():
-        return [], skipped
+    if pdf_folder is not None:
+        pdf_reports, pdf_skipped = collect_statement_pdfs(pdf_folder, year)
+        skipped += pdf_skipped
+        for report in pdf_reports:
+            candidates.setdefault(report.month, []).append(report)
 
-    for folder in sorted(output_root.iterdir()):
+    folders = sorted(output_root.iterdir()) if output_root.exists() else []
+    for folder in folders:
         if not folder.is_dir():
             continue
         parsed = parse_report_folder_name(folder.name)
@@ -152,12 +227,10 @@ def collect_monthly_reports(output_root, year):
     reports = []
     for month in sorted(candidates):
         # A folder with a completion marker beats one without; then newest wins.
-        versions = sorted(candidates[month], key=lambda r: (not r.legacy, r.completed_at))
+        versions = sorted(candidates[month], key=lambda r: (KIND_RANK[r.kind], r.completed_at))
         reports.append(versions[-1])
         for older in versions[:-1]:
-            skipped.append(
-                (older.folder.name, f"{versions[-1].folder.name} was used for {older.label}")
-            )
+            skipped.append((older.name, f"{versions[-1].name} was used for {older.label}"))
 
     return reports, skipped
 
@@ -221,6 +294,14 @@ def read_transactions_csv(path):
     return df
 
 
+def read_statement_pdf(path):
+    """Extract transactions from a statement PDF with the monthly parser."""
+    df = GermanBankParser(path).extract_data()
+    if df.empty:
+        return df
+    return df[REQUIRED_COLUMNS].copy()
+
+
 def load_year_transactions(reports, rules):
     """
     Re-categorize each month's transactions with the current rules and
@@ -234,12 +315,18 @@ def load_year_transactions(reports, rules):
     failed = []
     for report in reports:
         try:
-            df = read_transactions_csv(report.folder / report.source_csv)
+            if report.kind == KIND_PDF:
+                df = read_statement_pdf(report.source)
+            else:
+                df = read_transactions_csv(report.source)
         except (ReportFileError, pd.errors.ParserError, OSError) as error:
-            failed.append((report.folder.name, str(error)))
+            failed.append((report.name, str(error)))
+            continue
+        except Exception as error:  # pdfplumber errors on damaged PDFs
+            failed.append((report.name, f"{report.source.name} could not be read: {error}"))
             continue
         if df.empty:
-            failed.append((report.folder.name, f"{report.source_csv} has no transactions"))
+            failed.append((report.name, f"{report.source.name} has no transactions"))
             continue
 
         analyzer = FinanceAnalyzer(df, report.folder, rules)
@@ -248,7 +335,7 @@ def load_year_transactions(reports, rules):
         month_df = analyzer.df
         month_df.insert(0, "Month", report.label)
         month_df.insert(1, "Month_Number", report.month)
-        month_df["Source_Folder"] = report.folder.name
+        month_df["Source_Folder"] = report.name
         frames.append(month_df)
         used.append(report)
 
@@ -347,13 +434,21 @@ def build_summary_text(year, transactions, monthly, category_table, reports, ski
         lines += ["", "WARNING: missing months (totals cover only the months above):"]
         lines += [f"  {month}" for month in gaps]
 
-    legacy = [r for r in reports if r.legacy]
-    if legacy:
+    from_csv = [r for r in reports if r.kind == KIND_CSV]
+    if from_csv:
         lines += ["", "Older reports without a completion marker (counted from their transactions CSV):"]
-        lines += [f"  {r.folder.name} (from {r.source_csv})" for r in legacy]
+        lines += [f"  {r.name} (from {r.source.name})" for r in from_csv]
+
+    from_pdf = [r for r in reports if r.kind == KIND_PDF]
+    if from_pdf:
+        lines += ["", "Months read directly from the statement PDF:"]
+        lines += [
+            f"  {r.label}: {r.name}" + ("" if r.name == r.source.name else f" ({r.source.name})")
+            for r in from_pdf
+        ]
 
     if skipped:
-        lines += ["", "Report folders not used:"]
+        lines += ["", "Report folders and files not used:"]
         lines += [f"  {name}: {reason}" for name, reason in skipped]
 
     lines += ["", "Categories use the current rules, so they can differ from older monthly reports."]
@@ -414,12 +509,12 @@ def draw_annual_chart(year, transactions, monthly, chart_path):
     plt.close(fig)
 
 
-def run_annual_review(year, output_root, rules):
+def run_annual_review(year, output_root, rules, pdf_folder=None):
     """
     Build the year-end review. Returns the review folder, or None when no
-    completed monthly report exists for the year.
+    usable monthly report or statement exists for the year.
     """
-    reports, skipped = collect_monthly_reports(output_root, year)
+    reports, skipped = collect_monthly_reports(output_root, year, pdf_folder)
     if not reports:
         return None
 
@@ -452,7 +547,17 @@ def run_annual_review(year, output_root, rules):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Create a year-end review from monthly reports.")
     parser.add_argument("year", type=int, help="Calendar year to review, e.g. 2026")
+    parser.add_argument(
+        "--pdfs",
+        type=Path,
+        metavar="FOLDER",
+        help="Also read statement PDFs from this folder for months without a report",
+    )
     args = parser.parse_args(argv)
+
+    if args.pdfs is not None and not args.pdfs.is_dir():
+        print(f"ERROR: PDF folder not found: {args.pdfs}")
+        return 1
 
     try:
         rules = RuleSet.from_files(PUBLIC_RULES_FILE, PRIVATE_RULES_FILE)
@@ -460,9 +565,10 @@ def main(argv=None):
         print(f"ERROR: {error}\nNo review was created.")
         return 1
 
-    review_dir = run_annual_review(args.year, OUTPUT_ROOT, rules)
+    review_dir = run_annual_review(args.year, OUTPUT_ROOT, rules, args.pdfs)
     if review_dir is None:
-        print(f"No completed monthly reports for {args.year} were found in {OUTPUT_ROOT}.")
+        where = f"{OUTPUT_ROOT}" + (f" or {args.pdfs}" if args.pdfs else "")
+        print(f"No usable monthly reports or statements for {args.year} were found in {where}.")
         return 1
 
     print((review_dir / "annual_summary.txt").read_text(encoding="utf-8"))

@@ -137,6 +137,20 @@ python annual_review.py 2026
 
 The review reads every completed `output/<Mon> 2026/` folder and writes `output/Annual 2026/`. A folder counts as completed when it has `processing_complete.txt`. Older folders without the marker count when they contain a transactions CSV: `raw_transactions.csv` or `final_report.csv`, also with a suffix such as `raw_transactions_Jan2026.csv`. The raw file is preferred; the summary lists these folders and the file used.
 
+If a month folder has no transactions CSV but contains the statement PDF (`source_statement.pdf`, or a single other PDF), the review reads the PDF with the monthly parser.
+
+### Statement PDFs only
+
+If you have only the monthly statement PDFs, point the review at the folder that holds them:
+
+```powershell
+python annual_review.py 2025 --pdfs "C:\path\to\statements"
+```
+
+Each PDF's month is read from the statement period in its header, or from a file name such as `DB_Bank_Stmt_Apr2025.pdf`, exactly as in the monthly workflow. PDFs from other years are ignored, and subfolders are not searched. The PDFs are only read: nothing is moved, archived, or written next to them. When a month has both a report folder and a PDF, the report folder is used.
+
+### What the review writes
+
 | File | Contents |
 |---|---|
 | `annual_transactions.csv` | All transactions of the year with `Month` and `Source_Folder` columns |
@@ -145,12 +159,13 @@ The review reads every completed `output/<Mon> 2026/` folder and writes `output/
 | `annual_summary.txt` | Totals, savings rate, top categories, uncategorized share, missing months |
 | `annual_report.png` | Income vs. spending by month, spending by category, fixed vs. one-time costs |
 
-How it behaves:
+### How it behaves
 
-- Transactions are re-categorized from `raw_transactions.csv` with your **current** rules, so all months use the same categories even if you added private rules after older months were processed.
+- Transactions are re-categorized with your **current** rules, so all months use the same categories even if you added private rules after older months were processed.
 - Each transaction counts in the month of its report folder (the statement end date).
-- When a month was processed more than once, such as `Aug 2026` and `Aug 2026[1]`, the most recently completed folder is used; the others are listed as not used.
+- When a month has several sources, such as `Aug 2026` and `Aug 2026[1]`, a folder with `processing_complete.txt` wins, then an older folder with a CSV, then a statement PDF; among equals the most recent is used. The others are listed as not used.
 - Neutral transactions are excluded from the totals, as in the monthly report.
+- A folder or PDF that cannot be read is listed under "not used" with the reason; it does not stop the review.
 - Missing months do not stop the review; they are listed as a warning and shown greyed out in the chart.
 - Rerunning the review replaces the files in `Annual YYYY/`. It never changes the monthly report folders.
 
