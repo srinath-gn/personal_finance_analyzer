@@ -137,9 +137,19 @@ python annual_review.py 2026
 
 The review reads every completed `output/<Mon> 2026/` folder and writes `output/Annual 2026/`. A folder counts as completed when it has `processing_complete.txt`. Older folders without the marker count when they contain a transactions CSV: `raw_transactions.csv` or `final_report.csv`, also with a suffix such as `raw_transactions_Jan2026.csv`. The raw file is preferred; the summary lists these folders and the file used.
 
-If a month folder has no transactions CSV, the review reads the statement PDF in it with the monthly parser. When the folder holds several PDFs, only those whose statement period (header, else file name) is the folder's month are used; a single PDF whose period cannot be read is still used.
+If a month folder has no transactions CSV, the review reads the statement PDF(s) in it with the monthly parser. Every PDF in a folder counts as a statement for the period in its own header, even if it was filed in another month's folder.
 
-Several PDFs for the same month are compared by their transactions. Copies of one statement, such as `source_statement.pdf` and `source_statement[1].pdf`, count once. Different statements are combined when their periods in the header do not overlap (for example `01.07.2025 bis 15.07.2025` and `16.07.2025 bis 31.07.2025`). If the periods overlap or cannot be read, the month is left out and listed with the file names so you can keep only the right one; the review never guesses.
+### Monthly, quarterly, half-yearly and annual statements
+
+The aim is to cover every month of the year exactly once:
+
+- Each statement's period is read from `Kontoauszug vom DD.MM.YYYY bis DD.MM.YYYY` in its header (for a report folder, from its `source_statement.pdf`). Without a readable header, a statement is taken to cover its own month.
+- Statements are used **longest period first**: annual, then half-yearly, then quarterly, then monthly. Each day of the year is taken from exactly one statement, so a monthly statement only fills days that no longer statement covers. Nothing is counted twice.
+- Statements whose periods do not overlap, such as `01.07.–15.07.` and `16.07.–31.07.`, are both used.
+- A statement that crosses the year, such as `01.07.2025 bis 30.06.2026`, supplies only the part of the year being reviewed.
+- Transactions dated outside their statement's period only fill months that no statement covers.
+- When a longer statement wins over a monthly one, the review compares their totals for that month and lists any difference under **Check: statements disagree**, so you can see which is right.
+- Among statements with the same period, a finished report folder beats an older one and a PDF, an original file beats a numbered copy (`statement[1].pdf`), and then the newest wins. Exact copies are listed as "same transactions as".
 
 Report folder names may also be ones you made by hand for older versions: German or full month names (`Mär 2025`, `Dezember 2025`), no space (`Jan2025`), or `2025-01`. A folder with the year in its name and report files inside, but a name that is not recognized (such as `Feb 2025 - Copy`), is listed in the summary with a hint to rename it.
 
@@ -166,8 +176,8 @@ Each PDF's month is read from the statement period in its header, or from a file
 ### How it behaves
 
 - Transactions are re-categorized with your **current** rules, so all months use the same categories even if you added private rules after older months were processed.
-- Each transaction counts in the month of its own date. Rows without a usable date count in the statement's month. A statement covering several months, such as a quarterly one, is split across them, and December transactions on a statement filed as January of the next year count in December. Edge days can therefore differ slightly from the monthly reports.
-- When a month has several sources, such as `Aug 2026` and `Aug 2026[1]`, a folder with `processing_complete.txt` wins, then an older folder with a CSV, then a statement PDF; among equals the most recent is used. The others are listed as not used.
+- Each transaction counts in the month of its own date. Rows without a usable date count in the statement's month. A statement covering several months is split across them. Edge days can therefore differ slightly from the monthly reports.
+- When a month was processed more than once, such as `Aug 2026` and `Aug 2026[1]`, the folder with `processing_complete.txt`, then the newest, is used. The others are listed as not used.
 - Neutral transactions are excluded from the totals, as in the monthly report.
 - A folder or PDF that cannot be read is listed under "not used" with the reason; it does not stop the review.
 - Missing months do not stop the review; they are listed as a warning and shown greyed out in the chart.
