@@ -278,7 +278,7 @@ class TestAnnualReview(RulesTestCase):
         with tempfile.TemporaryDirectory() as root:
             write_fake_report(root, "Feb 2026", [SALARY], completed_at="2026-03-01 09:00:00")
             write_fake_report(root, "Feb 2026[1]", [SALARY], completed_at="2026-03-05 09:00:00")
-            write_fake_report(root, "Mar 2026", [SALARY], complete=False)
+            (Path(root) / "Mar 2026").mkdir()  # run stopped before any CSV was written
             write_fake_report(root, "Dec 2025", [SALARY])
 
             reports, skipped = collect_monthly_reports(root, 2026)
@@ -334,7 +334,9 @@ class TestAnnualReview(RulesTestCase):
     def test_legacy_v1_folder_without_marker_is_used(self):
         with tempfile.TemporaryDirectory() as root:
             write_legacy_report(root, "Jan 2026", [SALARY, NETFLIX])
-            write_legacy_report(root, "Feb 2026", [SALARY], with_chart=False)
+            empty = Path(root) / "Feb 2026"
+            empty.mkdir()
+            (empty / "notes.txt").write_text("not a report", encoding="utf-8")
             write_fake_report(root, "Mar 2026", [SALARY, NETFLIX])
 
             reports, skipped = collect_monthly_reports(root, 2026)
@@ -349,6 +351,31 @@ class TestAnnualReview(RulesTestCase):
         self.assertNotIn("Old Category", set(transactions["Sub-Group"]))
         self.assertIn("Subscriptions", set(transactions["Sub-Group"]))
         self.assertIn("Older reports without a completion marker", summary)
+
+    def test_legacy_folder_with_suffixed_file_names_is_used(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root) / "Jan 2026"
+            folder.mkdir()
+            rows = pd.DataFrame([SALARY, NETFLIX], columns=["Date", "Description", "Amount"])
+            rows.to_csv(folder / "raw_transactions_Jan2026.csv", index=False)
+            rows.assign(**{"Sub-Group": "Old"}).to_csv(folder / "final_report_Jan2026.csv", index=False)
+
+            reports, skipped = collect_monthly_reports(root, 2026)
+
+        self.assertEqual(skipped, [])
+        self.assertEqual(reports[0].source_csv, "raw_transactions_Jan2026.csv")
+        self.assertTrue(reports[0].legacy)
+
+    def test_marker_folder_beats_newer_folder_without_marker(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_fake_report(root, "Oct 2026", [SALARY], completed_at="2026-11-01 09:00:00")
+            # e.g. a later run that failed after writing raw_transactions.csv
+            write_fake_report(root, "Oct 2026[1]", [SALARY], complete=False)
+
+            reports, skipped = collect_monthly_reports(root, 2026)
+
+        self.assertEqual([r.folder.name for r in reports], ["Oct 2026"])
+        self.assertIn("Oct 2026[1]", dict(skipped))
 
     def test_no_reports_returns_none(self):
         with tempfile.TemporaryDirectory() as root:

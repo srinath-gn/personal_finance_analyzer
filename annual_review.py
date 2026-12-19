@@ -43,7 +43,6 @@ REPORT_FOLDER_PATTERN = re.compile(
 COMPLETION_MARKER = "processing_complete.txt"
 RAW_CSV = "raw_transactions.csv"
 FINAL_CSV = "final_report.csv"
-CHART_FILE = "financial_report.png"
 
 
 @dataclass
@@ -78,11 +77,22 @@ def read_completion_time(folder):
     return datetime.fromtimestamp(marker.stat().st_mtime)
 
 
-def find_transactions_csv(folder):
-    """Prefer raw_transactions.csv; v1.0 only wrote it with --save-raw-csv."""
-    for name in (RAW_CSV, FINAL_CSV):
-        if (Path(folder) / name).exists():
-            return name
+def find_transactions_csv(folder, allow_suffix=False):
+    """
+    Return the name of the transactions CSV to read, or None.
+
+    raw_transactions.csv is preferred (v1.0 only wrote it with
+    --save-raw-csv), then final_report.csv. For older folders, names with a
+    suffix such as raw_transactions_Jan2026.csv are also accepted.
+    """
+    folder = Path(folder)
+    for stem in ("raw_transactions", "final_report"):
+        if (folder / f"{stem}.csv").exists():
+            return f"{stem}.csv"
+        if allow_suffix:
+            matches = sorted(folder.glob(f"{stem}*.csv"))
+            if matches:
+                return matches[0].name
     return None
 
 
@@ -91,24 +101,23 @@ def inspect_report_folder(folder, month, year):
     Return (MonthlyReport, None) for a usable folder, or (None, reason).
 
     Folders from v1.1.0 onward are complete when processing_complete.txt
-    exists. v1.0 wrote no marker; there the chart, which was saved last,
-    shows that the run finished.
+    exists. Older folders have no marker; they count when they contain a
+    transactions CSV, because v1.0 wrote its CSVs only after extraction
+    finished. Their file names may carry a suffix, e.g. final_report_Jan2026.csv.
     """
-    source_csv = find_transactions_csv(folder)
-
     if (folder / COMPLETION_MARKER).exists():
+        source_csv = find_transactions_csv(folder)
         if source_csv is None:
             return None, f"neither {RAW_CSV} nor {FINAL_CSV} was found"
         return MonthlyReport(folder, month, year, read_completion_time(folder), source_csv), None
 
-    chart = folder / CHART_FILE
-    if chart.exists() and source_csv is not None:
-        completed_at = datetime.fromtimestamp(chart.stat().st_mtime)
+    source_csv = find_transactions_csv(folder, allow_suffix=True)
+    if source_csv is not None:
+        completed_at = datetime.fromtimestamp((folder / source_csv).stat().st_mtime)
         return MonthlyReport(folder, month, year, completed_at, source_csv, legacy=True), None
 
     return None, (
-        f"processing did not complete (no {COMPLETION_MARKER}, "
-        f"and no {CHART_FILE} with a transactions CSV)"
+        f"no {COMPLETION_MARKER} and no raw_transactions*.csv or final_report*.csv"
     )
 
 
@@ -118,7 +127,8 @@ def collect_monthly_reports(output_root, year):
 
     Returns (reports, skipped), where reports is sorted by month and skipped
     is a list of (folder name, reason) pairs. When a month was processed more
-    than once, the most recently completed folder is used.
+    than once, a folder with a completion marker is preferred, then the most
+    recently completed one.
     """
     output_root = Path(output_root)
     candidates = {}
@@ -141,11 +151,12 @@ def collect_monthly_reports(output_root, year):
 
     reports = []
     for month in sorted(candidates):
-        versions = sorted(candidates[month], key=lambda r: r.completed_at)
+        # A folder with a completion marker beats one without; then newest wins.
+        versions = sorted(candidates[month], key=lambda r: (not r.legacy, r.completed_at))
         reports.append(versions[-1])
         for older in versions[:-1]:
             skipped.append(
-                (older.folder.name, f"a newer report for {older.label} was used")
+                (older.folder.name, f"{versions[-1].folder.name} was used for {older.label}")
             )
 
     return reports, skipped
@@ -275,7 +286,7 @@ def build_summary_text(year, transactions, monthly, category_table, reports, ski
 
     legacy = [r for r in reports if r.legacy]
     if legacy:
-        lines += ["", "Older reports without a completion marker (counted because their chart exists):"]
+        lines += ["", "Older reports without a completion marker (counted from their transactions CSV):"]
         lines += [f"  {r.folder.name} (from {r.source_csv})" for r in legacy]
 
     if skipped:
