@@ -139,9 +139,9 @@ The review reads every completed `output/<Mon> 2026/` folder and writes `output/
 
 If a month folder has no transactions CSV, the review reads the statement PDF in it with the monthly parser. When the folder holds several PDFs, only those whose statement period (header, else file name) is the folder's month are used; a single PDF whose period cannot be read is still used.
 
-Several PDFs for the same month are compared by their transactions. Copies of one statement, such as `source_statement.pdf` and `source_statement[1].pdf`, count once. If they are different statements, the month is left out and listed with the file names so you can keep only the right one; the review never adds them together or guesses.
+Several PDFs for the same month are compared by their transactions. Copies of one statement, such as `source_statement.pdf` and `source_statement[1].pdf`, count once. Different statements are combined when their periods in the header do not overlap (for example `01.07.2025 bis 15.07.2025` and `16.07.2025 bis 31.07.2025`). If the periods overlap or cannot be read, the month is left out and listed with the file names so you can keep only the right one; the review never guesses.
 
-Report folder names may also be ones you made by hand for older versions: German or full month names (`Mär 2025`, `Dezember 2025`), no space (`Jan2025`), or `2025-01`.
+Report folder names may also be ones you made by hand for older versions: German or full month names (`Mär 2025`, `Dezember 2025`), no space (`Jan2025`), or `2025-01`. A folder with the year in its name and report files inside, but a name that is not recognized (such as `Feb 2025 - Copy`), is listed in the summary with a hint to rename it.
 
 ### Statement PDFs only
 
@@ -166,12 +166,12 @@ Each PDF's month is read from the statement period in its header, or from a file
 ### How it behaves
 
 - Transactions are re-categorized with your **current** rules, so all months use the same categories even if you added private rules after older months were processed.
-- Each transaction counts in the month of its report folder (the statement end date).
+- Each transaction counts in the month of its own date. Rows without a usable date count in the statement's month. A statement covering several months, such as a quarterly one, is split across them, and December transactions on a statement filed as January of the next year count in December. Edge days can therefore differ slightly from the monthly reports.
 - When a month has several sources, such as `Aug 2026` and `Aug 2026[1]`, a folder with `processing_complete.txt` wins, then an older folder with a CSV, then a statement PDF; among equals the most recent is used. The others are listed as not used.
 - Neutral transactions are excluded from the totals, as in the monthly report.
 - A folder or PDF that cannot be read is listed under "not used" with the reason; it does not stop the review.
 - Missing months do not stop the review; they are listed as a warning and shown greyed out in the chart.
-- Rerunning the review replaces the files in `Annual YYYY/`. It never changes the monthly report folders.
+- Rerunning the review replaces the files in `Annual YYYY/`; other files you put there are kept. The new files are built first and swapped in at the end. If one of the old files is open, for example in Excel, the review stops with a message and the previous review stays complete. The summary shows when it was generated. Monthly report folders are never changed.
 
 ## Output
 

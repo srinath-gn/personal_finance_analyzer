@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from unittest import mock
@@ -6,8 +7,12 @@ from pathlib import Path
 
 import pandas as pd
 
+import annual_review
 from annual_review import (
+    ReviewLockedError,
     collect_monthly_reports,
+    eur,
+    row_period,
     parse_report_folder_name,
     run_annual_review,
 )
@@ -263,9 +268,11 @@ def write_legacy_report(output_root, folder_name, rows, with_chart=True):
     return folder
 
 
-SALARY = ("01.01.2026", "Gehalt Beispiel GmbH", 3000.0)
-NETFLIX = ("05.01.2026", "Netflix.com", -13.99)
-OWN_TRANSFER = ("06.01.2026", "Umbuchung eigenes Konto", -500.0)
+# No date: these rows count in the month of the statement they appear in.
+# Tests of date handling use explicit dates.
+SALARY = ("", "Gehalt Beispiel GmbH", 3000.0)
+NETFLIX = ("", "Netflix.com", -13.99)
+OWN_TRANSFER = ("", "Umbuchung eigenes Konto", -500.0)
 
 
 class TestAnnualReview(RulesTestCase):
@@ -449,7 +456,7 @@ class TestAnnualReview(RulesTestCase):
         self.assertEqual(list(monthly["Month"]), ["Apr 2025"])
         self.assertEqual(monthly.loc[0, "Spending"], 13.99)
         self.assertIn("Months read directly from the statement PDF:", summary)
-        self.assertIn("Apr 2025: Apr 2025 (Kontoauszug_April.pdf)", summary)
+        self.assertIn("Apr 2025: Apr 2025/Kontoauszug_April.pdf", summary)
 
     def test_pdf_folder_gives_review_without_any_report_folders(self):
         periods = {"stmt_a.pdf": "Jan 2024", "stmt_b.pdf": "Feb 2024", "other.pdf": "Jan 2023", "scan.pdf": None}
@@ -575,6 +582,166 @@ class TestAnnualReview(RulesTestCase):
         self.assertEqual([r.label for r in reports], ["Jan 2024", "Feb 2024"])
         self.assertEqual(reports[1].name, str(Path("2024") / "feb.pdf"))
         self.assertEqual(skipped, [])
+
+    # --- Rerunning, locked files, dates, polish ---
+
+    def test_rerun_replaces_review_files_and_keeps_other_files(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_fake_report(root, "Jan 2025", [SALARY, NETFLIX])
+            review_dir = run_annual_review(2025, root, self.rules)
+            (review_dir / "my_notes.txt").write_text("mine", encoding="utf-8")
+            write_fake_report(root, "Feb 2025", [SALARY])
+            run_annual_review(2025, root, self.rules)
+            summary = (review_dir / "annual_summary.txt").read_text(encoding="utf-8")
+            notes = (review_dir / "my_notes.txt").read_text(encoding="utf-8")
+            leftovers = [p.name for p in Path(root).iterdir() if p.name.startswith(".")]
+
+        self.assertIn("Months included: 2 of 12", summary)
+        self.assertIn("Generated on ", summary)
+        self.assertEqual(notes, "mine")
+        self.assertEqual(leftovers, [])
+
+    def test_locked_review_file_leaves_previous_review_intact(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_fake_report(root, "Jan 2025", [SALARY, NETFLIX])
+            review_dir = run_annual_review(2025, root, self.rules)
+            before = {p.name: p.read_bytes() for p in review_dir.iterdir()}
+            write_fake_report(root, "Feb 2025", [SALARY])
+
+            real_replace = os.replace
+
+            def replace(src, dst):
+                if Path(src) == review_dir / "monthly_totals.csv":
+                    raise PermissionError("in use")  # what Windows does while Excel has it open
+                return real_replace(src, dst)
+
+            with mock.patch("annual_review.os.replace", replace):
+                with self.assertRaises(ReviewLockedError) as caught:
+                    run_annual_review(2025, root, self.rules)
+            after = {p.name: p.read_bytes() for p in review_dir.iterdir()}
+            leftovers = [p.name for p in Path(root).iterdir() if p.name.startswith(".")]
+
+        self.assertIn("monthly_totals.csv is open in another program", str(caught.exception))
+        self.assertEqual(after, before)
+        self.assertEqual(leftovers, [])
+
+    def test_main_reports_output_root_that_is_a_file(self):
+        with tempfile.TemporaryDirectory() as root:
+            not_a_folder = Path(root) / "output"
+            not_a_folder.write_text("", encoding="utf-8")
+            with mock.patch("annual_review.OUTPUT_ROOT", not_a_folder), mock.patch("builtins.print"):
+                self.assertEqual(annual_review.main(["2025"]), 1)
+
+    def test_main_says_when_old_review_is_left_unchanged(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_fake_report(root, "Jan 2025", [SALARY])
+            with mock.patch("annual_review.OUTPUT_ROOT", Path(root)), mock.patch("builtins.print") as printed:
+                annual_review.main(["2025"])
+                annual_review.main(["2025"])
+                output = " ".join(str(c.args[0]) for c in printed.call_args_list)
+                self.assertIn("Replaced the existing year-end review", output)
+                import shutil
+                shutil.rmtree(Path(root) / "Jan 2025")
+                self.assertEqual(annual_review.main(["2025"]), 1)
+                output = " ".join(str(c.args[0]) for c in printed.call_args_list)
+        self.assertIn("was left unchanged", output)
+
+    def test_non_overlapping_statements_for_one_month_are_combined(self):
+        from datetime import date
+        ranges = {"first.pdf": (date(2025, 7, 1), date(2025, 7, 15)),
+                  "second.pdf": (date(2025, 7, 16), date(2025, 7, 31))}
+        with tempfile.TemporaryDirectory() as root:
+            self.make_pdfs(Path(root) / "Jul 2025", ranges)
+            parser = self.fake_parser({"first.pdf": [SALARY], "second.pdf": [NETFLIX]})
+            with mock.patch("annual_review.GermanBankParser", parser), mock.patch(
+                "annual_review.extract_statement_folder_name", lambda p: "Jul 2025"
+            ), mock.patch("annual_review.statement_date_range", lambda p: ranges[Path(p).name]):
+                review_dir = run_annual_review(2025, root, self.rules)
+            monthly = pd.read_csv(review_dir / "monthly_totals.csv", encoding="utf-8-sig")
+            summary = (review_dir / "annual_summary.txt").read_text(encoding="utf-8")
+
+        self.assertEqual((monthly.loc[0, "Income"], monthly.loc[0, "Spending"]), (3000.0, 13.99))
+        self.assertIn("Jul 2025/first.pdf (01.07.-15.07.2025) + Jul 2025/second.pdf (16.07.-31.07.2025)", summary)
+
+    def test_overlapping_statements_are_not_combined(self):
+        from datetime import date
+        ranges = {"a.pdf": (date(2025, 7, 1), date(2025, 7, 31)),
+                  "b.pdf": (date(2025, 7, 15), date(2025, 7, 31))}
+        with tempfile.TemporaryDirectory() as root:
+            self.make_pdfs(Path(root) / "Jul 2025", ranges)
+            parser = self.fake_parser({"a.pdf": [SALARY], "b.pdf": [NETFLIX]})
+            with mock.patch("annual_review.GermanBankParser", parser), mock.patch(
+                "annual_review.extract_statement_folder_name", lambda p: "Jul 2025"
+            ), mock.patch("annual_review.statement_date_range", lambda p: ranges[Path(p).name]):
+                reports, skipped = collect_monthly_reports(root, 2025)
+
+        self.assertEqual(reports, [])
+        self.assertIn("overlapping", dict(skipped)["Jul 2025/a.pdf"])
+
+    def test_unrecognized_folder_names_are_explained(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_fake_report(root, "Jan 2025", [SALARY])
+            write_fake_report(root, "Feb 2025 - Copy", [SALARY])
+            write_fake_report(root, "Old 2024 stuff", [SALARY])
+            (Path(root) / "Notes 2025").mkdir()
+            reports, skipped = collect_monthly_reports(root, 2025)
+
+        reasons = dict(skipped)
+        self.assertIn("rename it like 'Feb 2025'", reasons["Feb 2025 - Copy"])
+        self.assertNotIn("Old 2024 stuff", reasons)
+        self.assertNotIn("Notes 2025", reasons)
+
+    def test_row_period(self):
+        self.assertEqual(row_period("05.02.2025", 3, 2025), (2, 2025))
+        self.assertEqual(row_period("20.12.", 1, 2026), (12, 2025))
+        self.assertEqual(row_period("10.01.", 1, 2026), (1, 2026))
+        self.assertEqual(row_period("", 4, 2025), (4, 2025))
+        self.assertEqual(row_period("99.99.2025", 4, 2025), (4, 2025))
+
+    def test_quarterly_statement_is_split_by_transaction_date(self):
+        rows = [("05.01.2025", "Netflix.com", -13.99), ("05.02.2025", "Netflix.com", -13.99),
+                ("05.03.2025", "Netflix.com", -13.99)]
+        with tempfile.TemporaryDirectory() as root:
+            write_fake_report(root, "Mar 2025", rows)
+            review_dir = run_annual_review(2025, root, self.rules)
+            monthly = pd.read_csv(review_dir / "monthly_totals.csv", encoding="utf-8-sig")
+            summary = (review_dir / "annual_summary.txt").read_text(encoding="utf-8")
+
+        self.assertEqual(list(monthly["Month"]), ["Jan 2025", "Feb 2025", "Mar 2025"])
+        self.assertIn("Months included: 3 of 12", summary)
+
+    def test_december_rows_in_a_january_statement_count_in_the_right_year(self):
+        rows = [("20.12.", "Netflix.com", -13.99), ("10.01.", "Netflix.com", -20.0)]
+        with tempfile.TemporaryDirectory() as root:
+            write_fake_report(root, "Nov 2025", [SALARY])
+            write_fake_report(root, "Jan 2026", rows)
+            review_2025 = run_annual_review(2025, root, self.rules)
+            monthly_2025 = pd.read_csv(review_2025 / "monthly_totals.csv", encoding="utf-8-sig")
+            summary_2025 = (review_2025 / "annual_summary.txt").read_text(encoding="utf-8")
+            review_2026 = run_annual_review(2026, root, self.rules)
+            monthly_2026 = pd.read_csv(review_2026 / "monthly_totals.csv", encoding="utf-8-sig")
+            summary_2026 = (review_2026 / "annual_summary.txt").read_text(encoding="utf-8")
+
+        self.assertEqual(list(monthly_2025["Month"]), ["Nov 2025", "Dec 2025"])
+        self.assertEqual(monthly_2025.loc[1, "Spending"], 13.99)
+        self.assertIn("taken from statements filed in 2026", summary_2025)
+        self.assertEqual(list(monthly_2026["Spending"]), [20.0])
+        self.assertIn("1 transaction(s) in 2026 statements are dated in another year", summary_2026)
+
+    def test_negative_amounts_and_empty_category_table(self):
+        self.assertEqual(eur(-13.99), "-€13.99")
+        self.assertEqual(eur(1234.5), "€1,234.50")
+        with tempfile.TemporaryDirectory() as root:
+            write_fake_report(root, "Jan 2025", [NETFLIX])
+            review_dir = run_annual_review(2025, root, self.rules)
+            summary = (review_dir / "annual_summary.txt").read_text(encoding="utf-8")
+            self.assertIn("Net:             -€13.99", summary)
+
+            import shutil
+            shutil.rmtree(Path(root) / "Jan 2025")
+            write_fake_report(root, "Jan 2025", [SALARY])  # now no spending at all
+            run_annual_review(2025, root, self.rules)
+            self.assertFalse((review_dir / "category_by_month.csv").exists())
 
     def test_no_reports_returns_none(self):
         with tempfile.TemporaryDirectory() as root:

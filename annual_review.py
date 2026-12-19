@@ -13,10 +13,12 @@ Usage:
 Nothing leaves the computer; the review only reads local files.
 """
 import argparse
+import os
 import re
+import shutil
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -33,6 +35,7 @@ from finance_analyzer import (
     GermanBankParser,
     draw_readable_donut_chart,
     extract_statement_folder_name,
+    get_pdf_header_text,
 )
 
 MONTH_ABBREVIATIONS = [
@@ -57,6 +60,19 @@ RAW_CSV = "raw_transactions.csv"
 FINAL_CSV = "final_report.csv"
 REQUIRED_COLUMNS = ["Date", "Description", "Amount"]
 
+# A statement is named after its end date, so statements named in the first
+# months of the next year can still hold transactions dated in this year
+# (e.g. a statement for 15.12.-14.01. is filed as "Jan").
+SPILLOVER_MONTHS = 3
+
+OUTPUT_FILES = [
+    "annual_transactions.csv",
+    "monthly_totals.csv",
+    "category_by_month.csv",
+    "annual_summary.txt",
+    "annual_report.png",
+]
+
 # How a month's data was found, from most to least trustworthy.
 KIND_COMPLETE = "complete"  # report folder with processing_complete.txt
 KIND_CSV = "csv"            # older report folder with a transactions CSV only
@@ -73,6 +89,7 @@ class MonthlyReport:
     completed_at: datetime
     kind: str = KIND_COMPLETE
     data: pd.DataFrame | None = field(default=None, repr=False)  # parsed PDF, if read early
+    display: str | None = None  # set when several statements were combined
 
     @property
     def label(self) -> str:
@@ -93,6 +110,16 @@ class MonthlyReport:
 
 class ReportFileError(ValueError):
     """A report folder's transactions file cannot be used."""
+
+
+class ReviewLockedError(OSError):
+    """An existing review file could not be replaced, e.g. it is open in Excel."""
+
+
+def eur(amount):
+    """Format an amount as €1,234.56 or -€13.99."""
+    sign = "-" if amount < 0 else ""
+    return f"{sign}€{abs(amount):,.2f}"
 
 
 def month_label(month, year):
@@ -153,6 +180,51 @@ def is_statement_pdf(path):
         and path.suffix.lower() == ".pdf"
         and not path.name.startswith(("~", "."))
     )
+
+
+ROW_DATE_PATTERN = re.compile(r"^\s*(\d{1,2})\.(\d{1,2})\.(\d{4})?")
+HEADER_RANGE_PATTERN = re.compile(
+    r"(\d{1,2})\s*\.\s*(\d{1,2})\s*\.\s*(\d{4})\s+bis\s+(\d{1,2})\s*\.\s*(\d{1,2})\s*\.\s*(\d{4})",
+    flags=re.IGNORECASE,
+)
+
+
+def row_period(date_text, statement_month, statement_year):
+    """
+    (month, year) a transaction belongs to.
+
+    Uses the transaction's own date when it has a valid month. A date
+    without a year (e.g. "20.12.") gets the statement's year, or the year
+    before when its month is after the statement's end month. Rows with no
+    usable date fall back to the statement's month.
+    """
+    match = ROW_DATE_PATTERN.match(str(date_text or ""))
+    if match:
+        month = int(match.group(2))
+        if 1 <= month <= 12:
+            if match.group(3):
+                return month, int(match.group(3))
+            year = statement_year if month <= statement_month else statement_year - 1
+            return month, year
+    return statement_month, statement_year
+
+
+def statement_date_range(pdf):
+    """(start, end) dates from 'DD.MM.YYYY bis DD.MM.YYYY' in the PDF header, or None."""
+    try:
+        header = re.sub(r"\s+", " ", get_pdf_header_text(pdf))
+    except Exception:
+        return None
+    match = HEADER_RANGE_PATTERN.search(header)
+    if not match:
+        return None
+    try:
+        values = [int(v) for v in match.groups()]
+        start = date(values[2], values[1], values[0])
+        end = date(values[5], values[4], values[3])
+    except ValueError:
+        return None
+    return (start, end) if start <= end else None
 
 
 def statement_period(pdf):
@@ -224,9 +296,10 @@ def inspect_report_folder(folder, month, year):
     return [], reason or "no raw_transactions*.csv, final_report*.csv or statement PDF"
 
 
-def collect_statement_pdfs(pdf_folder, year):
+def collect_statement_pdfs(pdf_folder, wanted):
     """
-    Find statement PDFs for the given year in a folder and its subfolders.
+    Find statement PDFs in a folder and its subfolders whose (month, year)
+    satisfies wanted(month, year).
 
     The month comes from the statement period in the PDF header, or from a
     file name like DB_Bank_Stmt_Apr2024.pdf, as in the monthly workflow.
@@ -240,9 +313,9 @@ def collect_statement_pdfs(pdf_folder, year):
         if period is None:
             skipped.append((name, "no statement period in the header or file name"))
             continue
-        if period[1] != year:
+        if not wanted(*period):
             continue
-        reports.append(MonthlyReport(name, pdf, period[0], year, modified_time(pdf), KIND_PDF))
+        reports.append(MonthlyReport(name, pdf, period[0], period[1], modified_time(pdf), KIND_PDF))
     return reports, skipped
 
 
@@ -290,72 +363,135 @@ def resolve_pdf_candidates(candidates):
         ),
         reverse=True,
     )
-    chosen = readable[0]
-    different = [r for r in readable[1:] if not same_transactions(chosen.data, r.data)]
-    if different:
-        names = ", ".join(_describe(r) for r in readable)
-        for report in readable:
-            skipped.append((
-                _describe(report),
-                f"{len(readable)} different statements for {chosen.label} ({names}); "
-                "keep only the right one",
-            ))
-        return None, skipped
+    # Copies of one statement (same transactions) count once.
+    distinct = []
+    for report in readable:
+        original = next((d for d in distinct if same_transactions(d.data, report.data)), None)
+        if original is None:
+            distinct.append(report)
+        else:
+            skipped.append((_describe(report), f"same transactions as {_describe(original)}"))
 
-    for duplicate in readable[1:]:
-        skipped.append((_describe(duplicate), f"same transactions as {_describe(chosen)}"))
-    return chosen, skipped
+    if len(distinct) == 1:
+        return distinct[0], skipped
+
+    # Different statements: combine them only if their periods are known
+    # and do not overlap (e.g. 01.-15. and 16.-31.), otherwise do not guess.
+    ranges = [statement_date_range(r.source) for r in distinct]
+    if all(ranges):
+        ordered = sorted(zip(ranges, distinct), key=lambda pair: pair[0][0])
+        if all(ordered[i][0][1] < ordered[i + 1][0][0] for i in range(len(ordered) - 1)):
+            parts = [report for _, report in ordered]
+            combined = MonthlyReport(
+                parts[0].name, parts[0].source, parts[0].month, parts[0].year,
+                max(r.completed_at for r in parts), KIND_PDF,
+                data=pd.concat([r.data for r in parts], ignore_index=True),
+                display=" + ".join(
+                    f"{_describe(r)} ({start:%d.%m.}-{end:%d.%m.%Y})"
+                    for (start, end), r in ordered
+                ),
+            )
+            return combined, skipped
+
+    names = ", ".join(_describe(r) for r in distinct)
+    reason = (
+        f"{len(distinct)} different statements for {distinct[0].label} with overlapping "
+        f"or unreadable periods ({names}); keep only the right one"
+    )
+    for report in distinct:
+        skipped.append((_describe(report), reason))
+    return None, skipped
 
 
 def _describe(report):
+    if report.display:
+        return report.display
     if report.kind != KIND_PDF or report.name == report.source.name:
         return report.name
     return f"{report.name}/{report.source.name}"
 
 
+def has_report_files(folder):
+    try:
+        return any(
+            p.is_file() and p.suffix.lower() in (".csv", ".pdf") for p in Path(folder).iterdir()
+        )
+    except OSError:
+        return False
+
+
 def collect_monthly_reports(output_root, year, pdf_folder=None):
     """
-    Find one source per month of the given year.
+    Find one source per statement month for the review of `year`.
 
-    Returns (reports, skipped), where reports is sorted by month and skipped
-    is a list of (name, reason) pairs. When a month has several sources, a
-    report folder with a completion marker is preferred, then an older
-    report folder with a CSV, then a statement PDF; among equal folders, the
-    most recent wins. Several PDFs for one month are compared by content.
+    Statements named in the first SPILLOVER_MONTHS months of the next year
+    are collected too, because they can hold transactions from this year;
+    load_year_transactions keeps only the rows dated in `year`.
+
+    Returns (reports, skipped), where reports is sorted by year and month and
+    skipped is a list of (name, reason) pairs for this year's sources. When a
+    month has several sources, a report folder with a completion marker is
+    preferred, then an older report folder with a CSV, then a statement PDF;
+    among equal folders, the most recent wins. Several PDFs for one month are
+    compared by content and combined when their periods do not overlap.
     """
     output_root = Path(output_root)
     candidates = {}
     skipped = []
 
+    def wanted(month, statement_year):
+        return statement_year == year or (
+            statement_year == year + 1 and month <= SPILLOVER_MONTHS
+        )
+
+    def note(statement_year, name, reason):
+        if statement_year == year:
+            skipped.append((name, reason))
+
     if pdf_folder is not None:
-        pdf_reports, pdf_skipped = collect_statement_pdfs(pdf_folder, year)
+        pdf_reports, pdf_skipped = collect_statement_pdfs(pdf_folder, wanted)
         skipped += pdf_skipped
         for report in pdf_reports:
-            candidates.setdefault(report.month, []).append(report)
+            candidates.setdefault((report.year, report.month), []).append(report)
 
-    folders = sorted(output_root.iterdir()) if output_root.exists() else []
+    folders = sorted(output_root.iterdir()) if output_root.is_dir() else []
     for folder in folders:
         if not folder.is_dir():
             continue
         parsed = parse_report_folder_name(folder.name)
-        if parsed is None or parsed[1] != year:
+        if parsed is None:
+            if (
+                str(year) in folder.name
+                and not folder.name.startswith(("Annual", "."))
+                and has_report_files(folder)
+            ):
+                skipped.append((
+                    folder.name,
+                    "folder name is not recognized as a month; rename it like "
+                    f"'Feb {year}' to include it",
+                ))
             continue
-        reports, reason = inspect_report_folder(folder, parsed[0], year)
+        month, folder_year = parsed
+        if not wanted(month, folder_year):
+            continue
+        reports, reason = inspect_report_folder(folder, month, folder_year)
         if not reports:
-            skipped.append((folder.name, reason))
+            note(folder_year, folder.name, reason)
             continue
         for report in reports:
-            candidates.setdefault(report.month, []).append(report)
+            candidates.setdefault((report.year, report.month), []).append(report)
 
     chosen_reports = []
-    for month in sorted(candidates):
-        best_rank = max(KIND_RANK[r.kind] for r in candidates[month])
-        best = [r for r in candidates[month] if KIND_RANK[r.kind] == best_rank]
-        others = [r for r in candidates[month] if KIND_RANK[r.kind] != best_rank]
+    for key in sorted(candidates):
+        statement_year = key[0]
+        best_rank = max(KIND_RANK[r.kind] for r in candidates[key])
+        best = [r for r in candidates[key] if KIND_RANK[r.kind] == best_rank]
+        others = [r for r in candidates[key] if KIND_RANK[r.kind] != best_rank]
 
         if best_rank == KIND_RANK[KIND_PDF] and len(best) > 1:
             chosen, pdf_skipped = resolve_pdf_candidates(best)
-            skipped += pdf_skipped
+            if statement_year == year:
+                skipped += pdf_skipped
             if chosen is None:
                 continue
         else:
@@ -365,7 +501,7 @@ def collect_monthly_reports(output_root, year, pdf_folder=None):
 
         chosen_reports.append(chosen)
         for other in others:
-            skipped.append((_describe(other), f"{chosen.name} was used for {chosen.label}"))
+            note(statement_year, _describe(other), f"{_describe(chosen)} was used for {chosen.label}")
 
     return chosen_reports, skipped
 
@@ -430,17 +566,24 @@ def read_statement_pdf(path):
     return df[REQUIRED_COLUMNS].copy()
 
 
-def load_year_transactions(reports, rules):
-    """
-    Re-categorize each month's transactions with the current rules and
-    combine them into one table with Month and Source_Folder columns.
+@dataclass
+class YearData:
+    transactions: pd.DataFrame
+    used: list            # reports that contributed rows to the year
+    failed: list          # (name, reason) for sources that could not be read
+    covered: set          # month numbers covered by this year's data
+    outside_rows: int     # rows in this year's statements dated in another year
 
-    Returns (transactions, used_reports, failed), where failed lists
-    (name, reason) for sources that could not be read.
+
+def load_year_transactions(reports, rules, year):
     """
-    frames = []
-    used = []
-    failed = []
+    Re-categorize each statement's transactions with the current rules, give
+    every row the month of its own date (see row_period), and keep the rows
+    dated in `year`.
+    """
+    frames, used, failed = [], [], []
+    covered = set()
+    outside_rows = 0
     for report in reports:
         try:
             if report.data is not None:
@@ -450,28 +593,43 @@ def load_year_transactions(reports, rules):
             else:
                 df = read_transactions_csv(report.source)
         except (ReportFileError, pd.errors.ParserError, OSError) as error:
-            failed.append((report.name, str(error)))
+            if report.year == year:
+                failed.append((report.name, str(error)))
             continue
         except Exception as error:  # pdfplumber errors on damaged PDFs
-            failed.append((report.name, f"{report.source.name} could not be read: {error}"))
+            if report.year == year:
+                failed.append((report.name, f"{report.source.name} could not be read: {error}"))
             continue
         if df.empty:
-            failed.append((report.name, f"{report.source.name} has no transactions"))
+            if report.year == year:
+                failed.append((report.name, f"{report.source.name} has no transactions"))
+            continue
+
+        periods = [row_period(d, report.month, report.year) for d in df["Date"]]
+        in_year = [period_year == year for _, period_year in periods]
+        if report.year == year:
+            outside_rows += len(in_year) - sum(in_year)
+            covered.add(report.month)
+        if not any(in_year):
+            if report.year == year:
+                used.append(report)
             continue
 
         analyzer = FinanceAnalyzer(df, report.folder, rules)
         analyzer.categorize()
 
         month_df = analyzer.df
-        month_df.insert(0, "Month", report.label)
-        month_df.insert(1, "Month_Number", report.month)
-        month_df["Source_Folder"] = report.name
+        month_numbers = [month for month, _ in periods]
+        month_df.insert(0, "Month", [month_label(m, year) for m in month_numbers])
+        month_df.insert(1, "Month_Number", month_numbers)
+        month_df["Source_Folder"] = _describe(report)
+        month_df = month_df[in_year]
+        covered.update(month_df["Month_Number"])
         frames.append(month_df)
         used.append(report)
 
-    if not frames:
-        return pd.DataFrame(), used, failed
-    return pd.concat(frames, ignore_index=True), used, failed
+    transactions = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    return YearData(transactions, used, failed, covered, outside_rows)
 
 
 def build_monthly_totals(transactions):
@@ -520,12 +678,12 @@ def savings_rate(income, spending):
     return round((income - spending) / income * 100, 1)
 
 
-def missing_months(reports, year):
-    found = {report.month for report in reports}
-    return [f"{MONTH_ABBREVIATIONS[m - 1]} {year}" for m in range(1, 13) if m not in found]
+def missing_months(covered, year):
+    return [month_label(m, year) for m in range(1, 13) if m not in covered]
 
 
-def build_summary_text(year, transactions, monthly, category_table, reports, skipped):
+def build_summary_text(year, monthly, category_table, data, skipped, generated_at=None):
+    reports = data.used
     income = monthly["Income"].sum()
     spending = monthly["Spending"].sum()
     rate = savings_rate(income, spending)
@@ -534,32 +692,34 @@ def build_summary_text(year, transactions, monthly, category_table, reports, ski
         f"Year-end review {year}",
         "=" * 24,
         "",
-        f"Months included: {len(reports)} of 12",
-        f"Total income:    €{income:,.2f}",
-        f"Total spending:  €{spending:,.2f}",
-        f"Net:             €{income - spending:,.2f}",
+        f"Generated on {(generated_at or datetime.now()):%Y-%m-%d %H:%M}",
+        "",
+        f"Months included: {len(data.covered)} of 12",
+        f"Total income:    {eur(income)}",
+        f"Total spending:  {eur(spending)}",
+        f"Net:             {eur(income - spending)}",
         f"Savings rate:    {rate:.1f}%" if rate is not None else "Savings rate:    n/a (no income)",
     ]
 
     if len(monthly):
-        lines.append(f"Average monthly spending: €{spending / len(monthly):,.2f}")
+        lines.append(f"Average monthly spending: {eur(spending / len(monthly))}")
 
     if not category_table.empty:
         lines += ["", "Top spending categories:"]
         for category, total in category_table["Total"].head(5).items():
             share = total / spending * 100 if spending else 0
-            lines.append(f"  {category}: €{total:,.2f} ({share:.1f}%)")
+            lines.append(f"  {category}: {eur(total)} ({share:.1f}%)")
 
         if "Other" in category_table.index:
             other = category_table.loc["Other", "Total"]
             share = other / spending * 100 if spending else 0
             lines += [
                 "",
-                f"Uncategorized spending ('Other'): €{other:,.2f} ({share:.1f}% of spending).",
+                f"Uncategorized spending ('Other'): {eur(other)} ({share:.1f}% of spending).",
                 "Adding private rules for recurring merchants makes this review more accurate.",
             ]
 
-    gaps = missing_months(reports, year)
+    gaps = missing_months(data.covered, year)
     if gaps:
         lines += ["", "WARNING: missing months (totals cover only the months above):"]
         lines += [f"  {month}" for month in gaps]
@@ -572,16 +732,30 @@ def build_summary_text(year, transactions, monthly, category_table, reports, ski
     from_pdf = [r for r in reports if r.kind == KIND_PDF]
     if from_pdf:
         lines += ["", "Months read directly from the statement PDF:"]
+        lines += [f"  {r.label}: {_describe(r)}" for r in from_pdf]
+
+    next_year = [r for r in reports if r.year != year]
+    if next_year:
+        lines += ["", f"Transactions dated {year} taken from statements filed in {year + 1}:"]
+        lines += [f"  {_describe(r)}" for r in next_year]
+
+    if data.outside_rows:
         lines += [
-            f"  {r.label}: {r.name}" + ("" if r.name == r.source.name else f" ({r.source.name})")
-            for r in from_pdf
+            "",
+            f"{data.outside_rows} transaction(s) in {year} statements are dated in another "
+            "year and were left out; they belong to that year's review.",
         ]
 
     if skipped:
         lines += ["", "Report folders and files not used:"]
         lines += [f"  {name}: {reason}" for name, reason in skipped]
 
-    lines += ["", "Categories use the current rules, so they can differ from older monthly reports."]
+    lines += [
+        "",
+        "Categories use the current rules, so they can differ from older monthly reports.",
+        "Each transaction counts in the month of its own date; edge days can differ "
+        "slightly from the monthly reports.",
+    ]
     return "\n".join(lines) + "\n"
 
 
@@ -639,6 +813,38 @@ def draw_annual_chart(year, transactions, monthly, chart_path):
     plt.close(fig)
 
 
+def publish_review(staging_dir, review_dir):
+    """
+    Replace the review files in review_dir with those in staging_dir.
+
+    Existing review files are first moved aside. If one cannot be moved,
+    typically because it is open in Excel on Windows, everything is put back
+    and ReviewLockedError is raised, so the old review stays complete.
+    Files in review_dir that the review does not create are left alone.
+    """
+    review_dir.mkdir(parents=True, exist_ok=True)
+    previous = staging_dir / "_previous"
+    previous.mkdir()
+    moved = []
+    try:
+        for name in OUTPUT_FILES:
+            target = review_dir / name
+            if target.exists():
+                os.replace(target, previous / name)
+                moved.append(name)
+    except PermissionError:
+        locked = review_dir / name
+        for moved_name in moved:
+            os.replace(previous / moved_name, review_dir / moved_name)
+        raise ReviewLockedError(
+            f"{locked} is open in another program (e.g. Excel). "
+            "Close it and run the review again. The previous review was left unchanged."
+        )
+    for name in OUTPUT_FILES:
+        if (staging_dir / name).exists():
+            os.replace(staging_dir / name, review_dir / name)
+
+
 def run_annual_review(year, output_root, rules, pdf_folder=None):
     """
     Build the year-end review. Returns the review folder, or None when no
@@ -648,28 +854,36 @@ def run_annual_review(year, output_root, rules, pdf_folder=None):
     if not reports:
         return None
 
-    transactions, reports, failed = load_year_transactions(reports, rules)
-    skipped = skipped + failed
+    data = load_year_transactions(reports, rules, year)
+    skipped = skipped + data.failed
+    transactions = data.transactions
     if transactions.empty:
         return None
 
-    month_labels = [report.label for report in reports]
     monthly = build_monthly_totals(transactions)
-    category_table = build_category_by_month(transactions, month_labels)
+    category_table = build_category_by_month(transactions, list(monthly["Month"]))
 
-    review_dir = Path(output_root) / f"Annual {year}"
-    review_dir.mkdir(parents=True, exist_ok=True)
-
-    transactions.drop(columns=["Month_Number"]).to_csv(
-        review_dir / "annual_transactions.csv", index=False, encoding="utf-8-sig"
-    )
-    monthly.to_csv(review_dir / "monthly_totals.csv", index=False, encoding="utf-8-sig")
-    category_table.to_csv(review_dir / "category_by_month.csv", encoding="utf-8-sig")
-    (review_dir / "annual_summary.txt").write_text(
-        build_summary_text(year, transactions, monthly, category_table, reports, skipped),
-        encoding="utf-8",
-    )
-    draw_annual_chart(year, transactions, monthly, review_dir / "annual_report.png")
+    output_root = Path(output_root)
+    output_root.mkdir(parents=True, exist_ok=True)
+    review_dir = output_root / f"Annual {year}"
+    staging_dir = output_root / f".Annual {year}.tmp-{os.getpid()}"
+    shutil.rmtree(staging_dir, ignore_errors=True)
+    staging_dir.mkdir()
+    try:
+        transactions.drop(columns=["Month_Number"]).to_csv(
+            staging_dir / "annual_transactions.csv", index=False, encoding="utf-8-sig"
+        )
+        monthly.to_csv(staging_dir / "monthly_totals.csv", index=False, encoding="utf-8-sig")
+        if not category_table.empty:
+            category_table.to_csv(staging_dir / "category_by_month.csv", encoding="utf-8-sig")
+        (staging_dir / "annual_summary.txt").write_text(
+            build_summary_text(year, monthly, category_table, data, skipped),
+            encoding="utf-8",
+        )
+        draw_annual_chart(year, transactions, monthly, staging_dir / "annual_report.png")
+        publish_review(staging_dir, review_dir)
+    finally:
+        shutil.rmtree(staging_dir, ignore_errors=True)
 
     return review_dir
 
@@ -695,14 +909,38 @@ def main(argv=None):
         print(f"ERROR: {error}\nNo review was created.")
         return 1
 
-    review_dir = run_annual_review(args.year, OUTPUT_ROOT, rules, args.pdfs)
-    if review_dir is None:
-        where = f"{OUTPUT_ROOT}" + (f" or {args.pdfs}" if args.pdfs else "")
+    output_root = Path(OUTPUT_ROOT)
+    if output_root.exists() and not output_root.is_dir():
+        print(
+            f"ERROR: OUTPUT_ROOT is not a folder: {output_root}\n"
+            "Check OUTPUT_ROOT in config.py."
+        )
+        return 1
+
+    review_dir = output_root / f"Annual {args.year}"
+    existed = (review_dir / "annual_summary.txt").exists()
+
+    try:
+        result = run_annual_review(args.year, output_root, rules, args.pdfs)
+    except ReviewLockedError as error:
+        print(f"ERROR: {error}")
+        return 1
+    except OSError as error:
+        print(f"ERROR: {error}\nCheck OUTPUT_ROOT in config.py and the folder permissions.")
+        return 1
+
+    if result is None:
+        where = f"{output_root}" + (f" or {args.pdfs}" if args.pdfs else "")
         print(f"No usable monthly reports or statements for {args.year} were found in {where}.")
+        if existed:
+            print(f"The earlier review in {review_dir} was left unchanged.")
         return 1
 
     print((review_dir / "annual_summary.txt").read_text(encoding="utf-8"))
-    print(f"Year-end review saved in:\n{review_dir}")
+    if existed:
+        print(f"Replaced the existing year-end review in:\n{review_dir}")
+    else:
+        print(f"Year-end review saved in:\n{review_dir}")
     return 0
 
 
