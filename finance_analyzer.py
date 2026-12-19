@@ -6,9 +6,19 @@ Inbox -> validate -> MMM YYYY report folder -> Archive (success) / Error (failur
 Categories come from rules/default_categories.json plus an optional private file.
 Run unit tests separately with:  python -m unittest -v
 """
+from setup_check import require_setup
+
+require_setup()
+
+import argparse
+import os
+import subprocess
+import sys
+
 import pdfplumber
 import pandas as pd
-import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
+from matplotlib.patches import Rectangle
 import re
 import shutil
 from pathlib import Path
@@ -990,7 +1000,7 @@ def draw_income_summary_card(ax, income_sums):
         transform=ax.transAxes,
     )
 
-    card = plt.Rectangle(
+    card = Rectangle(
         (0.08, 0.08),
         0.84,
         0.82,
@@ -1039,12 +1049,9 @@ class FinanceAnalyzer:
             print("No data to plot.")
             return
 
-        fig, axes = plt.subplots(
-            1,
-            3,
-            figsize=(27, 8),
-            constrained_layout=True,
-        )
+        # Figure without pyplot: no GUI toolkit (Tcl/Tk) is needed to draw.
+        fig = Figure(figsize=(27, 8), constrained_layout=True)
+        axes = fig.subplots(1, 3)
 
         fig.suptitle(
             "Monthly Financial Report",
@@ -1146,15 +1153,48 @@ class FinanceAnalyzer:
 
         print(f"Report saved as:\n{chart_path}")
 
-        plt.show()
-        plt.close(fig)
-
 
 # --- 3. MAIN EXECUTION ---
 
 
-def main():
+def open_with_default_app(path):
+    """Open a file in the system's default viewer. Failing to open is not an error."""
+    try:
+        if sys.platform.startswith("win"):
+            os.startfile(path)  # noqa: S606 - local file the tool just wrote
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(path)])
+        else:
+            subprocess.Popen(
+                ["xdg-open", str(path)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+    except (OSError, AttributeError) as error:
+        logging.info("Could not open %s automatically: %s", path, error)
+        print(f"(The chart could not be opened automatically; open it from:\n{path})")
+        return False
+    return True
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        description=(
+            "Turn the one statement PDF in the inbox folder into a monthly report "
+            "(CSV files and a chart). Configure folders in config.py."
+        )
+    )
+    parser.add_argument(
+        "--no-open",
+        action="store_true",
+        help="Do not open the chart image after the report is created",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
     """Run the Inbox -> report -> Archive/Error workflow once."""
+    args = parse_args(argv)
     ensure_workflow_folders()
     setup_logging(
         LOG_FOLDER,
@@ -1261,6 +1301,11 @@ def main():
 
         logging.info("Processing completed successfully.")
         print("\nSUCCESS: Processing completed and source PDF archived.")
+        print(f"Report folder:\n{output_dir}")
+
+        if not args.no_open:
+            open_with_default_app(chart_path)
+
         return 0
 
     except Exception as error:
