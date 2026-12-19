@@ -15,6 +15,12 @@ Notable changes to this project are documented here.
 - Year-end review picks statements longest period first (annual, half-yearly, quarterly, monthly), takes each day from exactly one statement, lists months where a monthly statement disagrees with the longer one used, and uses only the in-year part of statements that cross the year.
 - Year-end review shows neutral transactions in the summary (totals, per category, largest items with the matched keyword) and lists them in `neutral_transactions.csv`.
 - Tests for the year-end review using made-up report folders.
+- `python setup_check.py` checks the Python version, the required packages and the category rules, and says what to install when something is missing. Both scripts run the same check at start-up instead of failing with an import traceback.
+- `finance_analyzer.py --no-open` skips opening the chart; `--help` lists the options.
+
+### Changed
+- The monthly chart is drawn without a GUI toolkit, so a missing or broken Tcl/Tk no longer stops a run or sends the PDF to `error/`. After a successful run the saved chart opens in the default image viewer instead of a matplotlib window, and the script no longer waits for that window to be closed.
+- README reorganised for new users: quick start, step-by-step Windows installation, getting updates and trying a branch, troubleshooting table, and an example year-end chart.
 
 ## [1.1.1] - 2026-10-19
 

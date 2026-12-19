@@ -21,6 +21,10 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from setup_check import require_setup
+
+require_setup()
+
 from matplotlib.figure import Figure
 import pandas as pd
 
