@@ -15,6 +15,7 @@ Categories are configurable through public JSON rules and optional private merch
 - [Installation, step by step](#installation-step-by-step)
 - [Monthly report](#monthly-report)
 - [Year-end review](#year-end-review)
+- [Seasonal patterns and nudges](#seasonal-patterns-and-nudges)
 - [Getting updates and trying a new version](#getting-updates-and-trying-a-new-version)
 - [Troubleshooting](#troubleshooting)
 - [Customising categories](#customising-categories)
@@ -44,7 +45,7 @@ Then put one Deutsche Bank statement PDF into the `inbox` folder and run:
 python finance_analyzer.py
 ```
 
-The report appears in `output\<Month Year>\` and the chart opens in your image viewer. At the end of the year, run `python annual_review.py 2026` for the year-end review.
+The report appears in `output\<Month Year>\` and the chart opens in your image viewer. At the end of the year, run `python annual_review.py 2026` for the year-end review, and `python patterns.py` for seasonal patterns and recurring charges across all years.
 
 Each time you open a new PowerShell window, go to the project folder and activate the environment again before running the tool:
 
@@ -125,7 +126,7 @@ Download statement PDF → put it in inbox/ → python finance_analyzer.py → o
    output/Aug 2026/
    ```
 
-Use `python finance_analyzer.py --no-open` if you do not want the chart to open, and `--help` to see the options.
+Use `python finance_analyzer.py --no-open` if you do not want the chart to open, `--no-nudges` to skip the reminders at the end (see [Seasonal patterns and nudges](#seasonal-patterns-and-nudges)), and `--help` to see the options.
 
 What happens during a run:
 
@@ -134,6 +135,7 @@ What happens during a run:
 3. A report folder named after the end date is created, for example `Aug 2026`.
 4. The transactions are extracted and categorized, and the CSV files, chart, a copy of the PDF and a completion marker are saved.
 5. The original PDF is moved to `archive/`.
+6. Reminders for the next 30 days are listed, once there is enough history (see [nudges](#nudges)).
 
 If processing fails, the PDF is moved to `error/` together with a `.error.txt` file explaining why. Fix the cause, move the PDF back to `inbox/`, and run again.
 
@@ -215,6 +217,53 @@ Each PDF's month is read from the statement period in its header, or from a file
 - A folder or PDF that cannot be read is listed under "not used" with the reason; it does not stop the review.
 - Missing months do not stop the review; they are listed as a warning and shown greyed out in the chart.
 - Rerunning the review replaces the files in `Annual YYYY/`; other files you put there are kept. The new files are built first and swapped in at the end. If one of the old files is open, for example in Excel, the review stops with a message and the previous review stays complete. The summary shows when it was generated. Monthly report folders are never changed.
+
+## Seasonal patterns and nudges
+
+![Example seasonal patterns: average spending per category and calendar month](docs/example_seasonal_patterns.png)
+
+*Made-up data for 2025 and most of 2026. Darker cells are further above the category's usual month.*
+
+Once you have a year or more of reports, look for patterns across them:
+
+```powershell
+python patterns.py
+```
+
+It reads every year-end review (`output/Annual YYYY/annual_transactions.csv`). For a year without a review, such as the current one, or with monthly reports newer than its review, it builds the same table from the monthly report folders, exactly as `annual_review.py` would. All transactions are re-categorized with your current rules. The results go to `output/Patterns/`:
+
+| File | Contents |
+|---|---|
+| `patterns_summary.txt` | Seasonal peaks, spending per calendar month, recurring charges with their yearly cost and when they are next expected |
+| `seasonal_by_month.csv` | Average spending per category for each calendar month, the usual month and the average per year |
+| `recurring_charges.csv` | Payee, category, how often (monthly, quarterly, half-yearly, yearly), amount, cost per year, last paid, next expected |
+| `seasonal_patterns.png` | Category by month chart; peaks are dark and bold |
+
+**Seasonal peaks.** A calendar month is a peak for a category when its average spending is at least 1.5 times a usual month (the median month) and at least €75 more. The summary says in how many years the peak happened. With only one year of data, a "pattern" may be a one-off; it gets more reliable with every year.
+
+**Recurring charges.** Payments to the same payee for about the same amount (within 15%) at a regular interval. The payee is taken from the first words of the description, leaving out payment wording such as `SEPA-Lastschrift von`, numbers and month names. Charges that come only a few times a year must be a direct debit or standing order, or in a fixed category, so a flight paid by card every August is not taken for a subscription. A fixed payment seen only once, with at least six later months of data, is listed as `yearly?`. Charges that have stopped (a monthly one missing twice, any other missing once) are left out.
+
+The payee detection is a heuristic. If a charge is missing or split in two, check `recurring_charges.csv` and the descriptions in `annual_transactions.csv`.
+
+### Nudges
+
+```powershell
+python nudges.py
+python nudges.py --days 45
+```
+
+lists what is coming up in the next 30 days (or the number of days you give), from the same history:
+
+- **Renewals:** quarterly, half-yearly and yearly charges that are due again, for example *"Around 15.01.: Adac Mitgliedsbeitrag (Donations) usually takes €94.00 yearly (last on 15.01.2026). Still using it? If not, cancel before it renews."* For Insurance and Utilities & Telecom it suggests comparing prices instead. Monthly charges are not nudged every month; they are listed with their yearly cost in `patterns_summary.txt`.
+- **Seasonal heads-ups:** categories that cost clearly more than usual in the coming month, for example *"In August, Travel has cost €680.00 on average … it was high in 2 of 2 years."* The heads-up for a month appears from 30 days before it until its 7th day. A peak that is only a renewal already nudged about is not repeated.
+
+`finance_analyzer.py` prints the same list after each monthly report; use `--no-nudges` to skip it. A problem with the nudges never stops the monthly run.
+
+Housing, Mandatory Fees, Government, Legal & Taxes, Childcare & Schooling and Healthcare never get a nudge, because those payments can rarely be avoided. To choose your own list, set it in `config.py`:
+
+```python
+NUDGE_SKIP_CATEGORIES = {"Housing", "Mandatory Fees", "Insurance"}
+```
 
 ## Output
 
@@ -498,6 +547,8 @@ personal_finance_analyzer/
 ├── finance_analyzer.py
 ├── categorizer.py
 ├── annual_review.py
+├── patterns.py
+├── nudges.py
 ├── setup_check.py
 ├── test_finance_analyzer.py
 ├── config_example.py

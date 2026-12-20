@@ -5,6 +5,8 @@ Notable changes to this project are documented here.
 ## [Unreleased]
 
 ### Added
+- Seasonal patterns: `python patterns.py` reads every year-end review (and the monthly reports of years without an up-to-date review) and writes `output/Patterns/` with seasonal peaks per category and calendar month, recurring charges with their cadence, yearly cost and next expected date, and a category-by-month chart.
+- Nudges: `python nudges.py [--days N]` lists renewals of quarterly, half-yearly and yearly charges and seasonal spending peaks coming up in the next 30 days. The monthly run prints the same list after the report (`--no-nudges` to skip). Categories without a nudge can be set with `NUDGE_SKIP_CATEGORIES` in `config.py`.
 - Year-end review: `python annual_review.py YYYY` combines the year's completed monthly reports into `output/Annual YYYY/` with a combined transactions CSV, monthly totals, category-by-month table, text summary and chart.
 - The year-end review also counts older report folders without a completion marker when they contain a transactions CSV, including suffixed names such as `raw_transactions_Jan2026.csv`.
 - A report folder whose CSV cannot be read (missing columns, unreadable amounts) is listed as not used instead of stopping the review. Older CSVs in Windows encoding (cp1252) and amounts in German format (`-1.234,56`) are read.

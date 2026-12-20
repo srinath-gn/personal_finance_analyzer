@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import date
 from unittest import mock
 from pathlib import Path
 
@@ -17,6 +18,9 @@ from annual_review import (
     run_annual_review,
 )
 from categorizer import RuleConfigError, RuleSet
+import nudges
+import patterns
+from patterns import amount_groups, detect_cadence, payee_name
 from finance_analyzer import (
     FinanceAnalyzer,
     GermanBankParser,
@@ -927,6 +931,190 @@ class TestAnnualReview(RulesTestCase):
     def test_no_reports_returns_none(self):
         with tempfile.TemporaryDirectory() as root:
             self.assertIsNone(run_annual_review(2026, root, self.rules))
+
+
+# --- Seasonal patterns and nudges (made-up data only) ---------------------
+
+MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def fake_month(year, month, shopping=(31.0, 44.0, 52.0)):
+    """A made-up month: salary, rent, Netflix, groceries, a little shopping,
+    plus a yearly ADAC fee in January, a car insurance in March, the
+    quarterly broadcasting fee and a summer flight paid by card."""
+    d = lambda day: f"{day:02d}.{month:02d}.{year}"
+    rows = [
+        (d(1), "SEPA-Überweisung von Beispiel GmbH Gehalt", 3200.0),
+        (d(3), "SEPA-Lastschrift von Hausverwaltung Miete", -1100.0),
+        (d(5), f"SEPA-Lastschrift von NETFLIX INTERNATIONAL B.V. Kundenreferenz 47{month}", -13.99),
+        (d(12), "Kartenzahlung REWE Markt GmbH", -60.0 - month),
+        (d(20), "Kartenzahlung Zalando SE", -shopping[month % 3]),
+    ]
+    if month == 12:
+        rows += [(d(day), "Kartenzahlung Zalando SE", -200.0 - day) for day in (5, 12, 18)]
+    if month == 8:
+        rows.append((d(10), "Kartenzahlung Lufthansa", -680.0))
+    if month == 1:
+        rows.append((d(15), "SEPA-Lastschrift von ADAC e.V. Mitgliedsbeitrag", -94.0))
+    if month == 3:
+        rows.append((d(2), "SEPA-Lastschrift von HUK-COBURG Versicherung KFZ", -412.5))
+    if month in (2, 5, 8, 11):
+        rows.append((d(15), "SEPA-Lastschrift von Beitragsservice ARD ZDF Rundfunkbeitrag", -55.08))
+    if (year, month) == (2025, 9):
+        rows.append((d(12), "SEPA-Lastschrift von Beispiel Software Jahresabo", -239.88))
+    return rows
+
+
+def write_two_years(root, last_2026_month=11):
+    for year, months in ((2025, range(1, 13)), (2026, range(1, last_2026_month + 1))):
+        for month in months:
+            write_fake_report(root, f"{MONTHS_EN[month - 1]} {year}", fake_month(year, month))
+
+
+class TestPatternHelpers(unittest.TestCase):
+    def test_payee_name_skips_payment_words_numbers_and_months(self):
+        self.assertEqual(
+            payee_name("SEPA-Lastschrift von NETFLIX INTERNATIONAL B.V. Kundenreferenz 4711"),
+            "netflix international",
+        )
+        self.assertEqual(payee_name("Kartenzahlung REWE Markt GmbH 2026-07-31"), "rewe markt")
+        self.assertEqual(payee_name("Dauerauftrag Fitstudio Beitrag Januar"), "fitstudio")
+        self.assertEqual(payee_name("123 456", "public", "netflix"), "netflix")
+
+    def test_amount_groups_keep_spread_small(self):
+        groups = amount_groups([10.0, 50.0, 10.5, 11.4, 12.0])
+        self.assertEqual(sorted(map(sorted, groups)), [[0, 2, 3], [1], [4]])
+
+    def test_detect_cadence(self):
+        monthly = [date(2026, m, 5) for m in range(1, 7)]
+        self.assertEqual(detect_cadence(monthly), "monthly")
+        self.assertEqual(detect_cadence(monthly[:2] + monthly[3:]), "monthly")  # one month missing
+        self.assertEqual(detect_cadence([date(2025, 2, 15), date(2025, 5, 15), date(2025, 8, 14)]), "quarterly")
+        self.assertEqual(detect_cadence([date(2025, 1, 15), date(2026, 1, 13)]), "yearly")
+        self.assertIsNone(detect_cadence([date(2026, 1, 5), date(2026, 2, 20), date(2026, 3, 1)]))
+        self.assertIsNone(detect_cadence([date(2026, 1, 5)]))
+
+
+class TestPatterns(RulesTestCase):
+    def history(self, root):
+        return patterns.load_history(root, self.rules)
+
+    def test_recurring_charges(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_two_years(root)
+            history = self.history(root)
+            charges = {c.payee: c for c in patterns.drop_stale(patterns.find_recurring(history), history)}
+
+        self.assertEqual(charges["Netflix International"].cadence, "monthly")
+        self.assertEqual(charges["Netflix International"].per_year, 167.88)
+        self.assertEqual(charges["Adac Mitgliedsbeitrag"].cadence, "yearly")
+        self.assertEqual(charges["Adac Mitgliedsbeitrag"].next_due, date(2027, 1, 15))
+        self.assertEqual(charges["Huk Coburg Versicherung"].cadence, "yearly")
+        self.assertEqual(charges["Beitragsservice Ard Zdf"].cadence, "quarterly")
+        # Card purchases are not subscriptions, and a yearly charge that was
+        # not paid again in the following year has stopped.
+        self.assertNotIn("Lufthansa", charges)
+        self.assertNotIn("Zalando", charges)
+        self.assertNotIn("Beispiel Software Jahresabo", charges)
+
+    def test_seasonal_peaks(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_two_years(root)
+            peaks = {(p.category, p.month): p for p in patterns.seasonal_peaks(self.history(root))}
+
+        self.assertIn(("Travel", 8), peaks)
+        self.assertEqual(peaks[("Travel", 8)].years_seen, 2)
+        self.assertIn(("Shopping", 12), peaks)
+        self.assertEqual(peaks[("Shopping", 12)].years_with_data, 1)  # Dec 2026 not there yet
+        self.assertNotIn(("Groceries", 12), peaks)
+        self.assertFalse(any(c == "Housing" for c, _ in peaks))
+
+    def test_annual_review_used_unless_newer_reports_exist(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_two_years(root, last_2026_month=3)
+            run_annual_review(2025, root, self.rules)
+            run_annual_review(2026, root, self.rules)
+            write_fake_report(root, "Apr 2026", fake_month(2026, 4))
+            sources = dict(self.history(root).sources)
+            # An Annual table is read as it is, re-categorized with the current rules.
+            pd.DataFrame(
+                [{"Month": "Jan 2024", "Date": "05.01.2024", "Description": "Netflix.com",
+                  "Amount": -13.99, "Sub-Group": "Old"}]
+            ).to_csv(Path(root) / "Annual 2024.csv", index=False)
+            (Path(root) / "Annual 2024").mkdir()
+            os.replace(Path(root) / "Annual 2024.csv", Path(root) / "Annual 2024" / "annual_transactions.csv")
+            history = self.history(root)
+
+        self.assertEqual(sources[2025], "Annual 2025")
+        self.assertIn("newer than the year-end review", sources[2026])
+        self.assertIn((2026, 4), history.covered)
+        old = history.transactions[history.transactions["Year"] == 2024]
+        self.assertEqual(list(old["Category"]), ["Subscriptions"])
+
+    def test_run_patterns_writes_files(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_two_years(root)
+            folder, _ = patterns.run_patterns(root, self.rules, today=date(2026, 12, 20))
+            names = sorted(p.name for p in folder.iterdir())
+            summary = (folder / "patterns_summary.txt").read_text(encoding="utf-8")
+            table = pd.read_csv(folder / "seasonal_by_month.csv", encoding="utf-8-sig", index_col="Category")
+
+        self.assertEqual(names, sorted(patterns.OUTPUT_FILES))
+        self.assertIn("Aug: Travel €680.00, usually nothing; in 2 of 2 years", summary)
+        self.assertIn("Adac Mitgliedsbeitrag (Donations): €94.00 yearly", summary)
+        self.assertAlmostEqual(table.at["Housing", "Usual month"], 1100.0)
+
+    def test_no_reports(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder, history = patterns.run_patterns(root, self.rules)
+        self.assertIsNone(folder)
+        self.assertEqual(nudges.build_nudges(history, date(2026, 12, 20)), [])
+
+
+class TestNudges(RulesTestCase):
+    def nudge_texts(self, root, today, **kwargs):
+        history = patterns.load_history(root, self.rules)
+        return [n.text for n in nudges.build_nudges(history, today, **kwargs)]
+
+    def test_renewal_shortly_before_it_is_due(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_two_years(root)
+            december = self.nudge_texts(root, date(2026, 12, 20))
+            february = self.nudge_texts(root, date(2027, 2, 3))
+            summer = self.nudge_texts(root, date(2027, 7, 20))
+
+        self.assertEqual(len(december), 1)
+        self.assertIn("Around 15.01.: Adac Mitgliedsbeitrag", december[0])
+        self.assertIn("cancel before it renews", december[0])
+        # Insurance: compare rather than cancel; no extra seasonal nudge for it.
+        self.assertEqual(len(february), 1)
+        self.assertIn("Huk Coburg Versicherung", february[0])
+        self.assertIn("compare prices", february[0])
+        # Mandatory fees (broadcasting fee in Feb) are never nudged.
+        self.assertFalse(any("Beitragsservice" in t for t in february))
+        # The summer flight is a seasonal heads-up, not a renewal.
+        self.assertEqual(len(summer), 1)
+        self.assertIn("In August, Travel has cost €680.00 on average", summer[0])
+
+    def test_seasonal_heads_up_early_in_the_month(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_two_years(root)
+            texts = self.nudge_texts(root, date(2026, 12, 2))
+            later = self.nudge_texts(root, date(2026, 12, 12))
+        self.assertTrue(any(t.startswith("Last December you spent") and "Shopping" in t for t in texts))
+        self.assertFalse(any("December" in t for t in later))
+
+    def test_skip_categories(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_two_years(root)
+            texts = self.nudge_texts(root, date(2026, 12, 20), skip={"Donations"})
+        self.assertEqual(texts, [])
+
+    def test_monthly_run_never_fails_because_of_nudges(self):
+        import finance_analyzer
+
+        with mock.patch("nudges.nudges_for_today", side_effect=RuntimeError("boom")):
+            finance_analyzer.show_nudges(self.rules)  # must not raise
 
 
 if __name__ == "__main__":
