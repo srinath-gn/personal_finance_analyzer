@@ -22,3 +22,10 @@ DEBUG_PDF_TEXT = False
 
 PUBLIC_RULES_FILE = PROJECT_ROOT / "rules" / "default_categories.json"
 PRIVATE_RULES_FILE = PROJECT_ROOT / "rules" / "private_categories.json"
+
+# Categories that never get a nudge (python nudges.py and after the monthly
+# report). Uncomment to choose your own.
+# NUDGE_SKIP_CATEGORIES = {
+#     "Housing", "Mandatory Fees", "Government, Legal & Taxes",
+#     "Childcare & Schooling", "Healthcare",
+# }

@@ -1195,7 +1195,22 @@ def parse_args(argv=None):
         action="store_true",
         help="Do not open the chart image after the report is created",
     )
+    parser.add_argument(
+        "--no-nudges",
+        action="store_true",
+        help="Do not list upcoming renewals and seasonal spending after the report",
+    )
     return parser.parse_args(argv)
+
+
+def show_nudges(rules):
+    """Print reminders for the coming weeks. Never stops the monthly run."""
+    try:
+        from nudges import format_nudges, nudges_for_today
+
+        print("\n" + format_nudges(nudges_for_today(OUTPUT_ROOT, rules=rules)))
+    except Exception as error:  # a reminder must never break the report
+        logging.warning("Could not prepare nudges: %s", error)
 
 
 def main(argv=None):
@@ -1308,6 +1323,9 @@ def main(argv=None):
         logging.info("Processing completed successfully.")
         print("\nSUCCESS: Processing completed and source PDF archived.")
         print(f"Report folder:\n{output_dir}")
+
+        if not args.no_nudges:
+            show_nudges(rules)
 
         if not args.no_open:
             open_with_default_app(chart_path)
