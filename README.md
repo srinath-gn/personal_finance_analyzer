@@ -373,7 +373,7 @@ If `git switch` says your local changes would be overwritten, you edited a track
 
 ### Logs
 
-Each run writes a timestamped operational log to `logs/`.
+Each run writes a timestamped operational log to `logs/`. The screen shows only progress messages, warnings and errors; the log file has the full details, including timestamps and the technical traceback when something fails.
 
 For PDF text-extraction diagnostics, set:
 

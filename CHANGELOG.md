@@ -30,6 +30,7 @@ Notable changes to this project are documented here.
 - PDFs larger than 20 MB or with more than 100 pages are moved to `error/` instead of being read, so a huge or broken file cannot hang a run.
 
 ### Changed
+- Cleaner screen output: timestamped log lines no longer appear between the progress messages, and each saved file or error is shown once. Warnings and errors that are not already explained on screen still appear as one plain line. The log file in `logs/` is unchanged.
 - Deutsche Bank / Postbank parser: the repeated table header and page-footer lines at a page break no longer leak into the previous transaction's description.
 - Larger text in the monthly and year-end charts (titles, percentages, legends), so the labels stay readable when the image is scaled down; README example charts regenerated.
 - The monthly chart is drawn without a GUI toolkit, so a missing or broken Tcl/Tk no longer stops a run or sends the PDF to `error/`. After a successful run the saved chart opens in the default image viewer instead of a matplotlib window, and the script no longer waits for that window to be closed.

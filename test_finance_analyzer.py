@@ -1248,3 +1248,44 @@ class TestSetupCheckPdfminer(unittest.TestCase):
         self.assertIsNotNone(outdated_pdfminer_problem("20251107"))
         self.assertIsNone(outdated_pdfminer_problem("20251230"))
         self.assertIsNone(outdated_pdfminer_problem("20260107"))
+
+
+class TestConsoleLogging(unittest.TestCase):
+    """The console shows plain warnings once; the log file keeps everything."""
+
+    def test_console_shows_only_new_warnings_and_file_keeps_all(self):
+        import io
+        import logging
+        import sys
+
+        import finance_analyzer
+
+        root = logging.getLogger()
+        saved_handlers, saved_level = root.handlers[:], root.level
+        stderr = io.StringIO()
+        try:
+            with tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(sys, "stderr", stderr):
+                log_file = finance_analyzer.setup_logging(Path(tmp))
+                logging.info("routine progress")
+                logging.warning("check this")
+                logging.error("already printed", extra=finance_analyzer.SHOWN_ON_SCREEN)
+                try:
+                    raise ValueError("boom")
+                except ValueError:
+                    logging.exception("failed")
+                for handler in root.handlers:
+                    handler.flush()
+                    handler.close()
+                log_text = Path(log_file).read_text(encoding="utf-8")
+        finally:
+            root.handlers[:] = saved_handlers
+            root.setLevel(saved_level)
+
+        console = stderr.getvalue()
+        self.assertEqual(
+            console.splitlines(), ["WARNING: check this", "ERROR: failed"]
+        )
+        self.assertNotIn("Traceback", console)
+        for text in ("routine progress", "check this", "already printed", "Traceback"):
+            self.assertIn(text, log_text)
