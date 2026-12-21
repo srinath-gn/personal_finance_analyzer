@@ -51,6 +51,21 @@ PRIVATE_RULES_FILE = getattr(
     _config, "PRIVATE_RULES_FILE", _PROJECT_ROOT / "rules" / "private_categories.json"
 )
 
+# Pass as extra= to a log call whose message is also printed for the user.
+SHOWN_ON_SCREEN = {"shown_on_screen": True}
+
+
+class ConsoleFormatter(logging.Formatter):
+    """Plain one-line messages for the console: no traceback or stack."""
+
+    def format(self, record):
+        record = logging.makeLogRecord(record.__dict__)
+        record.exc_info = None
+        record.exc_text = None
+        record.stack_info = None
+        return super().format(record)
+
+
 def setup_logging(log_folder, debug_pdf_text=False):
     """
     Creates a timestamped operational log for each run.
@@ -85,10 +100,16 @@ def setup_logging(log_folder, debug_pdf_text=False):
     file_handler.setFormatter(formatter)
     logger.addHandler(file_handler)
 
-    # Console: concise INFO and above.
+    # Console: only warnings and errors, without timestamps or tracebacks.
+    # The script prints its own progress messages; everything is still in
+    # the log file. Records logged with SHOWN_ON_SCREEN were already printed
+    # in plain words, so they are not repeated here.
     console_handler = logging.StreamHandler()
-    console_handler.setLevel(logging.INFO)
-    console_handler.setFormatter(formatter)
+    console_handler.setLevel(logging.WARNING)
+    console_handler.setFormatter(ConsoleFormatter("%(levelname)s: %(message)s"))
+    console_handler.addFilter(
+        lambda record: not getattr(record, "shown_on_screen", False)
+    )
     logger.addHandler(console_handler)
 
     if debug_pdf_text:
@@ -454,6 +475,7 @@ def create_output_folder(pdf_file, output_root):
         logging.error(
             "Could not extract a statement month/year from PDF header: %s",
             pdf_file,
+            extra=SHOWN_ON_SCREEN,
         )
 
         print("\nERROR: Could not find a statement month and year in the PDF header.")
@@ -471,7 +493,9 @@ def create_output_folder(pdf_file, output_root):
 
     if target_folder.exists():
         print(f"\nOutput folder already exists:\n{target_folder}")
-        logging.warning("Output folder already exists: %s", target_folder)
+        logging.warning(
+            "Output folder already exists: %s", target_folder, extra=SHOWN_ON_SCREEN
+        )
 
         while True:
             choice = input(
@@ -613,14 +637,15 @@ def find_input_pdf(input_folder):
 
     if len(pdf_files) > 1:
         logging.error(
-            "Multiple PDFs found in inbox. Manual intervention required."
+            "Multiple PDFs found in inbox. Manual intervention required.",
+            extra=SHOWN_ON_SCREEN,
         )
 
         print(f"\nERROR: More than one PDF is in the inbox:\n{input_folder}")
         print("Keep only one bank-statement PDF in the inbox, then run again.")
 
         for pdf_file in pdf_files:
-            logging.error("Inbox candidate: %s", pdf_file.name)
+            logging.error("Inbox candidate: %s", pdf_file.name, extra=SHOWN_ON_SCREEN)
             print(f" - {pdf_file.name}")
 
         return None
@@ -725,8 +750,10 @@ def move_input_pdf_to_error(pdf_file, error_folder, reason):
         encoding="utf-8",
     )
 
-    logging.error("Moved failed PDF to error folder: %s", destination)
-    logging.error("Failure reason: %s", reason)
+    logging.error(
+        "Moved failed PDF to error folder: %s", destination, extra=SHOWN_ON_SCREEN
+    )
+    logging.error("Failure reason: %s", reason, extra=SHOWN_ON_SCREEN)
 
     print(f"\nPDF moved to error folder:\n{destination}")
     print(f"Reason recorded in:\n{reason_file}")
@@ -834,7 +861,8 @@ class GermanBankParser:
         # only; the log keeps the outcome, like the rest of the normal log.
         if self.balance_status == "mismatch":
             logging.warning(
-                "Balance check: transactions do not match the statement balances."
+                "Balance check: transactions do not match the statement balances.",
+                extra=SHOWN_ON_SCREEN,
             )
         else:
             logging.info("Balance check: %s", self.balance_status)
@@ -1373,7 +1401,9 @@ def main(argv=None):
     try:
         rules = RuleSet.from_files(PUBLIC_RULES_FILE, PRIVATE_RULES_FILE)
     except RuleConfigError as error:
-        logging.critical("Category rules could not be loaded: %s", error)
+        logging.critical(
+            "Category rules could not be loaded: %s", error, extra=SHOWN_ON_SCREEN
+        )
         print(f"\nERROR: {error}\nNo PDF was processed.")
         return 1
 
@@ -1441,7 +1471,8 @@ def main(argv=None):
                 + "."
             )
 
-            logging.error(reason)
+            logging.error(reason, extra=SHOWN_ON_SCREEN)
+            print(f"\nERROR: {reason}")
 
             remove_empty_output_folder(output_dir)
 
@@ -1502,7 +1533,9 @@ def main(argv=None):
         return 0
 
     except Exception as error:
-        logging.exception("Unexpected processing error: %s", error)
+        logging.exception(
+            "Unexpected processing error: %s", error, extra=SHOWN_ON_SCREEN
+        )
         print(f"\nERROR: Processing failed: {error}")
 
         if pdf_file.exists():
