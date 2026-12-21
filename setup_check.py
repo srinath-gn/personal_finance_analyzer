@@ -20,6 +20,11 @@ REQUIRED_PACKAGES = {
     "matplotlib": "matplotlib",
 }
 
+# pdfminer.six (installed with pdfplumber) before this release loads CMap
+# files with pickle, which a crafted PDF can abuse to run code
+# (CVE-2025-64512 and its follow-up fix).
+MIN_PDFMINER_VERSION = "20251230"
+
 INSTALL_HINT = (
     "Install the required packages from the project folder with:\n"
     "    python -m pip install -r requirements.txt\n"
@@ -50,8 +55,37 @@ def find_problems():
         problems.append(
             "Missing Python package(s): " + ", ".join(missing) + ".\n" + INSTALL_HINT
         )
+    else:
+        problem = outdated_pdfminer_problem()
+        if problem:
+            problems.append(problem)
 
     return problems
+
+
+def outdated_pdfminer_problem(installed=None):
+    """
+    Return a message when the installed pdfminer.six has the known
+    security problem, or None. Versions are dates (YYYYMMDD), so comparing
+    the leading digits is enough.
+    """
+    if installed is None:
+        try:
+            from importlib.metadata import PackageNotFoundError, version
+
+            installed = version("pdfminer.six")
+        except PackageNotFoundError:
+            return None
+
+    digits = "".join(ch for ch in str(installed).split(".")[0] if ch.isdigit())
+    if len(digits) == 8 and digits < MIN_PDFMINER_VERSION:
+        return (
+            f"pdfminer.six {installed} has a known security problem "
+            "(unsafe loading of font files, CVE-2025-64512).\n"
+            "Update the packages from the project folder with:\n"
+            "    python -m pip install -U -r requirements.txt"
+        )
+    return None
 
 
 def require_setup():

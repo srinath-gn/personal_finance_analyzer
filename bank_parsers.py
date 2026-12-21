@@ -1,0 +1,851 @@
+"""
+Bank detection and statement parsers for German bank-statement PDFs.
+
+Each supported bank family prints its own layout. This module reads the
+first page, decides which bank the statement is from, and hands the PDF to
+the matching parser. Every parser returns the same table:
+
+    Date (DD.MM.YYYY) | Description | Amount (negative = money out)
+
+plus the opening and closing balance when the statement prints them, so the
+transactions can be checked against the bank's own totals.
+
+Supported layouts:
+    deutsche_bank  Deutsche Bank, and Postbank since its 2023 move to
+                   Deutsche Bank's systems ("Buchung / Valuta", +/- amounts)
+    commerzbank    Commerzbank ("Buchungsdatum:" blocks, "zu Ihren Lasten /
+                   zu Ihren Gunsten" columns, trailing minus for debits)
+    ing            ING ("Buchung / Verwendungszweck / Betrag (EUR)",
+                   full dates, signed amounts)
+    volksbank      Volks- und Raiffeisenbanken and other banks on the
+                   Atruvia system ("Bu-Tag / Wert / Vorgang", S/H markers)
+    sparkasse      Sparkasse ("Buchung / Wert / Vorgang / Verwendungszweck /
+                   Betrag (EUR)", full dates, '-' for debits, '+' after
+                   credits). Built from a synthetic test statement only.
+    dkb            DKB, layout used until 2023 ("Bu.Tag / Wert / Belastung /
+                   Gutschrift" columns)
+"""
+
+import logging
+import re
+from dataclasses import dataclass, field
+from datetime import date
+
+import pdfplumber
+import pandas as pd
+
+
+SUPPORTED_BANKS = {
+    "deutsche_bank": "Deutsche Bank / Postbank",
+    "sparkasse": "Sparkasse",
+    "commerzbank": "Commerzbank",
+    "ing": "ING",
+    "volksbank": "Volksbank / Raiffeisenbank",
+    "dkb": "DKB",
+}
+
+# A German amount: 1.234,56 with an optional sign before it.
+AMOUNT_CORE = r"\d{1,3}(?:\.\d{3})*,\d{2}"
+SIGNED_AMOUNT = rf"[+-]?\s?{AMOUNT_CORE}"
+
+# --- Low-level helpers -----------------------------------------------------
+
+
+def parse_german_amount(value):
+    """
+    Turn a German amount into a float.
+
+    Accepts '1.234,56', '+ 1.234,56', '-150,00', '45,30-' (trailing minus),
+    and '1.050,00 S' / '56,38 H' (Soll = money out, Haben = money in).
+    Returns None when the text holds no amount.
+    """
+    if value is None:
+        return None
+
+    text = str(value).replace("EUR", "").replace("€", "").strip()
+    match = re.search(
+        rf"([+-]?)\s?({AMOUNT_CORE})\s?([+-]?)\s?([SH]?)(?![A-Za-z])",
+        text,
+    )
+
+    if not match:
+        return None
+
+    lead, number, trail, marker = match.groups()
+    amount = float(number.replace(".", "").replace(",", "."))
+
+    if lead == "-" or trail == "-" or marker == "S":
+        amount = -amount
+
+    return amount
+
+
+@dataclass
+class Word:
+    text: str
+    x0: float
+    x1: float
+
+
+@dataclass
+class Line:
+    """One printed line of a page, with the position of each word."""
+
+    words: list = field(default_factory=list)
+
+    @property
+    def text(self):
+        return " ".join(word.text for word in self.words)
+
+    @classmethod
+    def from_text(cls, text, start=0.0, char_width=5.0):
+        """Build a line from plain text (used by the tests)."""
+        words = []
+        position = start
+
+        for token in text.split(" "):
+            if token:
+                words.append(
+                    Word(token, position, position + len(token) * char_width)
+                )
+            position += (len(token) + 1) * char_width
+
+        return cls(words)
+
+
+def lines_from_page(page, y_tolerance=3):
+    """Group a pdfplumber page's words into lines, top to bottom."""
+    words = page.extract_words(x_tolerance=2, y_tolerance=y_tolerance)
+    words.sort(key=lambda word: (round(word["top"]), word["x0"]))
+
+    lines = []
+    current = []
+    current_top = None
+
+    for word in words:
+        if current_top is None or abs(word["top"] - current_top) <= y_tolerance:
+            current.append(word)
+            if current_top is None:
+                current_top = word["top"]
+        else:
+            lines.append(current)
+            current = [word]
+            current_top = word["top"]
+
+    if current:
+        lines.append(current)
+
+    return [
+        Line(
+            [
+                Word(word["text"], word["x0"], word["x1"])
+                for word in sorted(line, key=lambda w: w["x0"])
+            ]
+        )
+        for line in lines
+    ]
+
+
+# A monthly statement is a few pages and well under a megabyte. The limits
+# keep a huge or malformed PDF from hanging a run or filling the memory.
+MAX_PDF_BYTES = 20 * 1024 * 1024
+MAX_PDF_PAGES = 100
+
+
+class PdfLimitError(ValueError):
+    """Raised when a PDF is too large to be a bank statement."""
+
+
+def pdf_limit_problem(filepath, max_bytes=MAX_PDF_BYTES, max_pages=MAX_PDF_PAGES):
+    """Return why a PDF is too large to process, or None when it is fine."""
+    from pathlib import Path
+
+    size = Path(filepath).stat().st_size
+    if size > max_bytes:
+        return (
+            f"The PDF is {size / 1024 / 1024:.1f} MB; statements larger than "
+            f"{max_bytes // 1024 // 1024} MB are not processed."
+        )
+
+    with pdfplumber.open(filepath) as pdf:
+        pages = len(pdf.pages)
+    if pages > max_pages:
+        return (
+            f"The PDF has {pages} pages; statements with more than "
+            f"{max_pages} pages are not processed."
+        )
+
+    return None
+
+
+def read_pdf_lines(filepath):
+    """Return a list of pages, each a list of Line objects."""
+    problem = pdf_limit_problem(filepath)
+    if problem:
+        raise PdfLimitError(problem)
+
+    with pdfplumber.open(filepath) as pdf:
+        return [lines_from_page(page) for page in pdf.pages]
+
+
+def normalize(text):
+    text = (
+        text.replace("\u00A0", " ")
+        .replace("\u2007", " ")
+        .replace("\u202F", " ")
+    )
+    return re.sub(r"\s+", " ", text).strip()
+
+
+# --- Bank detection --------------------------------------------------------
+
+# Checked in order. The first family with a matching marker wins.
+# BIC prefixes are the most reliable markers; names cover statements that
+# print the BIC only on later pages.
+BANK_MARKERS = [
+    ("dkb", [r"\bBYLADEM1001\b", r"deutsche kreditbank", r"\bDKB\b"]),
+    ("ing", [r"\bINGDDEFF", r"ING-DiBa", r"\bwww\.ing\.de\b"]),
+    ("commerzbank", [r"\bCOBADE", r"\bcommerzbank\b"]),
+    ("sparkasse", [r"\bsparkasse\b", r"sparkassen-finanzgruppe"]),
+    (
+        "volksbank",
+        [
+            r"\bGENODE",
+            r"volksbank",
+            r"raiffeisenbank",
+            r"\bVR[ -]?Bank\b",
+            # Bounded, so long crafted text cannot make the search slow.
+            r"\bBu-Tag\b.{0,200}?\bWert\b",
+        ],
+    ),
+    ("deutsche_bank", [r"\bDEUTDE", r"deutsche bank", r"\bpostbank\b"]),
+]
+
+# Markers trusted in the page footer. The footer area can still hold the
+# last transactions of the page, where payees and references often name
+# other banks ('Ueberweisung an DKB Visa'), so only BICs and legal names
+# that are unlikely in a payment reference count there.
+FOOTER_MARKERS = [
+    ("dkb", [r"\bBYLADEM1001\b", r"deutsche kreditbank ag"]),
+    ("ing", [r"\bINGDDEFF", r"ING-DiBa AG"]),
+    ("commerzbank", [r"\bCOBADE", r"commerzbank ag"]),
+    ("sparkasse", [r"sparkassen-finanzgruppe"]),
+    ("volksbank", [r"\bGENODE"]),
+    ("deutsche_bank", [r"\bDEUTDE", r"deutsche bank ag", r"postbank ag"]),
+]
+
+
+def detect_bank(text, markers=None):
+    """
+    Return the bank family key for a statement's text, or None.
+
+    `text` should be the first page (or first pages) of the statement.
+    """
+    if not text:
+        return None
+
+    flat = normalize(text)
+
+    for bank, patterns in markers or BANK_MARKERS:
+        for pattern in patterns:
+            if re.search(pattern, flat, flags=re.IGNORECASE):
+                return bank
+
+    return None
+
+
+# --- Balances --------------------------------------------------------------
+
+OPENING_KEYWORDS = ("alter saldo", "alter kontostand")
+CLOSING_KEYWORDS = ("neuer saldo", "neuer kontostand")
+
+
+def _balance_amount(text):
+    """Return the first amount on a line, respecting signs and S/H markers."""
+    matches = list(
+        re.finditer(rf"([+-]?\s?{AMOUNT_CORE}\s?-?)(\s?[SH]\b)?", text)
+    )
+
+    if not matches:
+        return None
+
+    # The first amount after the label is the balance; later amounts on the
+    # same line belong to other columns (e.g. 'Summe Belastungen').
+    return parse_german_amount(matches[0].group(0))
+
+
+def find_balance(lines, keywords, look_ahead=2, last=False):
+    """
+    Find the balance printed after a keyword such as 'Neuer Saldo'.
+
+    The amount is taken from the same line or from one of the next
+    `look_ahead` lines (Postbank prints it under the label).
+    """
+    found = None
+
+    for index, line in enumerate(lines):
+        lower = line.text.lower()
+
+        if not any(keyword in lower for keyword in keywords):
+            continue
+
+        # Text after the keyword on the same line.
+        keyword = next(k for k in keywords if k in lower)
+        after = line.text[lower.index(keyword) + len(keyword):]
+        amount = _balance_amount(after)
+
+        step = 1
+        while amount is None and step <= look_ahead and index + step < len(lines):
+            amount = _balance_amount(lines[index + step].text)
+            step += 1
+
+        if amount is not None:
+            found = amount
+            if not last:
+                return found
+
+    return found
+
+
+# --- Statement result ------------------------------------------------------
+
+
+@dataclass
+class ParsedStatement:
+    bank: str
+    transactions: list
+    opening_balance: float = None
+    closing_balance: float = None
+
+    def to_dataframe(self):
+        return pd.DataFrame(
+            self.transactions, columns=["Date", "Description", "Amount"]
+        ) if self.transactions else pd.DataFrame()
+
+
+def check_balances(df, opening, closing, tolerance=0.005):
+    """
+    Compare the transactions with the statement's own balances.
+
+    Returns (status, message). status is "ok", "mismatch" or "unavailable".
+    """
+    if opening is None or closing is None:
+        return (
+            "unavailable",
+            "The statement's opening and closing balance could not be read, "
+            "so the transactions were not checked against them.",
+        )
+
+    total = float(df["Amount"].sum()) if not df.empty else 0.0
+    expected = closing - opening
+    difference = round(expected - total, 2)
+
+    if abs(difference) <= tolerance:
+        return (
+            "ok",
+            f"Transactions match the statement balances "
+            f"({opening:,.2f} -> {closing:,.2f}).",
+        )
+
+    return (
+        "mismatch",
+        f"Transactions add up to {total:,.2f}, but the balance changed by "
+        f"{expected:,.2f} ({opening:,.2f} -> {closing:,.2f}). "
+        f"Difference: {difference:,.2f}. Some lines may have been missed or misread.",
+    )
+
+
+# --- Shared helpers for parsers -------------------------------------------
+
+
+def infer_year(day_month, end_date):
+    """
+    Add a year to a 'DD.MM.' date using the statement's end date.
+
+    A month later than the end month belongs to the previous year
+    (a statement ending in January can hold December bookings).
+    """
+    match = re.match(r"(\d{2})\.(\d{2})\.?", day_month)
+
+    if not match or end_date is None:
+        return day_month.rstrip(".")
+
+    day, month = match.groups()
+    year = end_date.year
+
+    if int(month) > end_date.month:
+        year -= 1
+
+    return f"{day}.{month}.{year}"
+
+
+def statement_end_date(text):
+    """
+    The last day the statement covers, from its header, or None.
+
+    Understands 'vom 01.08.2026 bis 31.08.2026', 'Kontoauszug vom
+    31.08.2026', 'erstellt am 30.08.2007' and 'neuer Kontostand vom ...'.
+    """
+    flat = normalize(text)
+    date_pattern = r"(\d{1,2})\.(\d{1,2})\.(\d{4})"
+
+    candidates = [
+        rf"{date_pattern}\s+bis\s+{date_pattern}",
+        rf"neuer\s+kontostand\s+vom\s+{date_pattern}",
+        rf"kontoauszug\s+vom\s+{date_pattern}",
+        rf"erstellt\s+am\s+{date_pattern}",
+        rf"datum\s+{date_pattern}",
+    ]
+
+    for pattern in candidates:
+        match = re.search(pattern, flat, flags=re.IGNORECASE)
+
+        if match:
+            groups = match.groups()[-3:]
+            try:
+                return date(int(groups[2]), int(groups[1]), int(groups[0]))
+            except ValueError:
+                continue
+
+    return None
+
+
+def clean_description(text):
+    for word in (
+        "Verwendungszweck/ Kundenreferenz",
+        "Verwendungszweck",
+        "Kundenreferenz",
+        "Mandatsreferenz",
+        "Gläubiger-ID",
+    ):
+        text = text.replace(word, " ")
+
+    return re.sub(r"\s+", " ", text).strip(" /")
+
+
+def _finish(bank, transactions, all_lines, opening=None, closing=None):
+    if opening is None:
+        opening = find_balance(all_lines, OPENING_KEYWORDS)
+    if closing is None:
+        closing = find_balance(all_lines, CLOSING_KEYWORDS, last=True)
+
+    for transaction in transactions:
+        transaction["Description"] = clean_description(transaction["Description"])
+
+    return ParsedStatement(bank, transactions, opening, closing)
+
+
+def _flatten(pages):
+    return [line for page in pages for line in page]
+
+
+# --- Commerzbank -----------------------------------------------------------
+
+COMMERZBANK_TX = re.compile(
+    rf"^(?P<desc>.*?)\s+(?P<valuta>\d{{2}}\.\d{{2}})\.?\s+(?P<amount>{AMOUNT_CORE}-?)$"
+)
+
+
+def parse_commerzbank(pages, header_text=""):
+    """
+    Commerzbank: transactions are grouped under 'Buchungsdatum: DD.MM.YYYY'.
+    Each transaction line ends with the value date and the amount; debits
+    sit in the 'zu Ihren Lasten' column and carry a trailing minus.
+    """
+    transactions = []
+    booking_date = ""
+
+    for page in pages:
+        active = False
+        debit_right = credit_right = None
+
+        for line in page:
+            text = normalize(line.text)
+            lower = text.lower()
+
+            if "angaben zu den umsätzen" in lower or "angaben zu den umsatzen" in lower:
+                active = True
+                for word in line.words:
+                    if word.text.lower().startswith("lasten"):
+                        debit_right = word.x1
+                    if word.text.lower().startswith("gunsten"):
+                        credit_right = word.x1
+                continue
+
+            if not active:
+                continue
+
+            if lower.startswith(("neuer kontostand", "folgeseite")) or "einlagensicherung" in lower:
+                active = False
+                continue
+
+            booking = re.match(r"^buchungsdatum:?\s*(\d{2}\.\d{2}\.\d{4})", lower)
+            if booking:
+                booking_date = booking.group(1)
+                continue
+
+            match = COMMERZBANK_TX.match(text)
+            if match:
+                amount = parse_german_amount(match.group("amount"))
+
+                # Without a trailing minus, fall back on the column position.
+                if (
+                    not match.group("amount").endswith("-")
+                    and debit_right is not None
+                    and credit_right is not None
+                ):
+                    amount_x = line.words[-1].x1
+                    to_debit = abs(amount_x - debit_right)
+                    to_credit = abs(amount_x - credit_right)
+                    if to_debit < to_credit and to_debit <= 40:
+                        amount = -abs(amount)
+
+                transactions.append(
+                    {
+                        "Date": booking_date,
+                        "Description": match.group("desc"),
+                        "Amount": amount,
+                    }
+                )
+            elif transactions:
+                transactions[-1]["Description"] += " " + text
+
+    return _finish("commerzbank", transactions, _flatten(pages))
+
+
+# --- ING -------------------------------------------------------------------
+
+ING_TX = re.compile(
+    rf"^(?P<date>\d{{2}}\.\d{{2}}\.\d{{4}})\s+(?P<desc>.*?)\s+(?P<amount>-?{AMOUNT_CORE})$"
+)
+ING_VALUTA = re.compile(r"^(\d{2}\.\d{2}\.\d{4})\b\s*(?P<rest>.*)$")
+ING_STOP = (
+    "neuer saldo",
+    "alter saldo",
+    "abschluss für konto",
+    "kunden-information",
+    "ing-diba",
+    "seite ",
+    "datum ",
+)
+
+
+def parse_ing(pages, header_text=""):
+    """
+    ING: the table header reads 'Buchung | Buchung / Verwendungszweck |
+    Betrag (EUR)'. A transaction starts with the booking date and ends with
+    a signed amount; the next line starts with the value date and carries
+    the purpose. Further lines (Mandat, Referenz) belong to it as well.
+    """
+    transactions = []
+
+    for page in pages:
+        active = False
+
+        for line in page:
+            text = normalize(line.text)
+            lower = text.lower()
+
+            if lower.startswith("buchung") and "betrag" in lower:
+                active = True
+                continue
+
+            if not active:
+                continue
+
+            if lower == "valuta":
+                continue
+
+            match = ING_TX.match(text)
+            if match:
+                transactions.append(
+                    {
+                        "Date": match.group("date"),
+                        "Description": match.group("desc"),
+                        "Amount": parse_german_amount(match.group("amount")),
+                    }
+                )
+                continue
+
+            if lower.startswith(ING_STOP):
+                active = False
+                continue
+
+            # Internal document codes printed between blocks.
+            if re.fullmatch(r"[A-Z]_[A-Z0-9]+", text):
+                continue
+
+            if transactions:
+                valuta = ING_VALUTA.match(text)
+                rest = valuta.group("rest") if valuta else text
+                if rest:
+                    transactions[-1]["Description"] += " " + rest
+
+    return _finish("ing", transactions, _flatten(pages))
+
+
+# --- Volksbank / Raiffeisenbank (Atruvia) ----------------------------------
+
+VOLKSBANK_TX = re.compile(
+    rf"^(?P<booking>\d{{2}}\.\d{{2}}\.)\s+(?P<valuta>\d{{2}}\.\d{{2}}\.)\s+"
+    rf"(?P<desc>.*?)\s+(?P<amount>{AMOUNT_CORE})\s?(?P<marker>[SH+-])$"
+)
+VOLKSBANK_STOP = (
+    "neuer kontostand",
+    "übertrag auf",
+    "ubertrag auf",
+    "zu übertrag",
+)
+
+
+def parse_volksbank(pages, header_text=""):
+    """
+    Volks- und Raiffeisenbanken (Atruvia system, also GLS, Sparda and PSD
+    banks on it): columns 'Bu-Tag | Wert | Vorgang', amounts end in S (Soll,
+    money out) or H (Haben, money in). Dates have no year, so the year comes
+    from the statement period.
+    """
+    end_date = statement_end_date(header_text)
+    transactions = []
+
+    for page in pages:
+        active = False
+
+        for line in page:
+            text = normalize(line.text)
+            lower = text.lower()
+
+            if "bu-tag" in lower or ("wert" in lower and "vorgang" in lower):
+                active = True
+                continue
+
+            if not active:
+                continue
+
+            if lower.startswith(VOLKSBANK_STOP) or lower.startswith("alter kontostand"):
+                if not lower.startswith("alter kontostand"):
+                    active = False
+                continue
+
+            match = VOLKSBANK_TX.match(text)
+            if match:
+                marker = match.group("marker")
+                amount = parse_german_amount(match.group("amount"))
+                if marker in ("S", "-"):
+                    amount = -amount
+
+                transactions.append(
+                    {
+                        "Date": infer_year(match.group("booking"), end_date),
+                        "Description": match.group("desc"),
+                        "Amount": amount,
+                    }
+                )
+            elif transactions and "übertrag" not in lower:
+                transactions[-1]["Description"] += " " + text
+
+    return _finish("volksbank", transactions, _flatten(pages))
+
+
+# --- DKB (layout until 2023) -----------------------------------------------
+
+DKB_TX = re.compile(
+    rf"^(?P<booking>\d{{2}}\.\d{{2}}\.)\s+(?P<valuta>\d{{2}}\.\d{{2}}\.)\s+"
+    rf"(?P<desc>.*?)\s+(?P<amount>{AMOUNT_CORE})$"
+)
+
+
+def parse_dkb(pages, header_text=""):
+    """
+    DKB (layout used until 2023): columns 'Bu.Tag | Wert | Wir haben für Sie
+    gebucht | Belastung in EUR | Gutschrift in EUR'. Amounts carry no sign,
+    so the column decides: under 'Belastung' is money out.
+    """
+    end_date = statement_end_date(header_text)
+    transactions = []
+
+    for page in pages:
+        active = False
+        credit_x0 = None
+
+        for line in page:
+            text = normalize(line.text)
+            lower = text.lower()
+
+            if lower.startswith("bu.tag") or ("belastung" in lower and "gutschrift" in lower):
+                active = True
+                for word in line.words:
+                    if word.text.lower().startswith("gutschrift"):
+                        credit_x0 = word.x0
+                continue
+
+            if not active:
+                continue
+
+            if lower.startswith(("alter kontostand", "neuer kontostand", "übertrag")):
+                active = False
+                continue
+
+            match = DKB_TX.match(text)
+            if match:
+                amount = parse_german_amount(match.group("amount"))
+                amount_word = line.words[-1]
+
+                is_credit = credit_x0 is not None and amount_word.x1 > credit_x0
+                if not is_credit:
+                    amount = -amount
+
+                transactions.append(
+                    {
+                        "Date": infer_year(match.group("booking"), end_date),
+                        "Description": match.group("desc"),
+                        "Amount": amount,
+                    }
+                )
+            elif transactions:
+                transactions[-1]["Description"] += " " + text
+
+    return _finish("dkb", transactions, _flatten(pages))
+
+
+# --- Sparkasse ---------------------------------------------------------------
+
+SPARKASSE_TX = re.compile(
+    rf"^(?P<booking>\d{{2}}\.\d{{2}}\.\d{{4}})\s+(?P<valuta>\d{{2}}\.\d{{2}}\.\d{{4}})\s+"
+    rf"(?P<desc>.*?)\s+(?P<amount>-?\s?{AMOUNT_CORE})(?:\s?(?P<plus>\+))?$"
+)
+SPARKASSE_SKIP = ("alter kontostand", "neuer kontostand")
+SPARKASSE_STOP = (
+    "zwischensaldo",
+    "übertrag auf",
+    "musterdokument",
+    "seite ",
+    "hinweise zum kontoauszug",
+)
+
+
+def parse_sparkasse(pages, header_text=""):
+    """
+    Sparkasse: columns 'Buchung | Wert | Vorgang / Verwendungszweck |
+    Betrag (EUR)'. A transaction line starts with booking and value date
+    (DD.MM.YYYY) and ends with the amount: '-890,00' for money out,
+    '1.200,00 +' for money in. The opening and closing balance are printed
+    as rows of the same table and are skipped. Page breaks print
+    'Zwischensaldo / Übertrag auf Blatt N' and 'Übertrag von Blatt N'.
+    """
+    transactions = []
+
+    for page in pages:
+        active = False
+
+        for line in page:
+            text = normalize(line.text)
+            lower = text.lower()
+
+            if lower.startswith("buchung") and "betrag" in lower:
+                active = True
+                continue
+
+            if not active:
+                continue
+
+            if lower.startswith(SPARKASSE_STOP) or " seite " in f" {lower} " and " von " in lower:
+                active = False
+                continue
+
+            if lower.startswith("übertrag von"):
+                continue
+
+            match = SPARKASSE_TX.match(text)
+            if match:
+                description = match.group("desc")
+                if description.lower().startswith(SPARKASSE_SKIP):
+                    # Balance rows printed inside the table.
+                    active = not description.lower().startswith("neuer kontostand")
+                    continue
+
+                transactions.append(
+                    {
+                        "Date": match.group("booking"),
+                        "Description": description,
+                        "Amount": parse_german_amount(match.group("amount")),
+                    }
+                )
+            elif transactions:
+                transactions[-1]["Description"] += " " + text
+
+    return _finish("sparkasse", transactions, _flatten(pages))
+
+
+PARSERS = {
+    "sparkasse": parse_sparkasse,
+    "commerzbank": parse_commerzbank,
+    "ing": parse_ing,
+    "volksbank": parse_volksbank,
+    "dkb": parse_dkb,
+}
+
+
+def parse_pages(bank, pages):
+    """Run the parser for `bank` on already-extracted page lines."""
+    header_text = "\n".join(line.text for line in pages[0]) if pages else ""
+    return PARSERS[bank](pages, header_text)
+
+
+def balances_from_pages(pages):
+    """Opening and closing balance for layouts without their own parser."""
+    lines = _flatten(pages)
+    return (
+        find_balance(lines, OPENING_KEYWORDS),
+        find_balance(lines, CLOSING_KEYWORDS, last=True),
+    )
+
+
+TABLE_START = re.compile(
+    r"^(\d{2}\.\d{2}\.|buchung|bu-tag|bu\.tag|angaben zu den ums)",
+    flags=re.IGNORECASE,
+)
+
+TRANSACTION_LIKE = re.compile(rf"^\d{{2}}\.\d{{2}}\.|{AMOUNT_CORE}")
+
+
+def letterhead_parts(pages, footer_lines=8):
+    """
+    The first page's letterhead (lines above the transaction table) and
+    footer (its last lines, without lines that look like transactions).
+    """
+    if not pages:
+        return "", ""
+
+    first = pages[0]
+    header = []
+
+    for line in first:
+        if TABLE_START.match(normalize(line.text)):
+            break
+        header.append(line.text)
+
+    footer = [
+        line.text
+        for line in first[len(header):][-footer_lines:]
+        if not TRANSACTION_LIKE.search(normalize(line.text))
+    ]
+    return "\n".join(header), "\n".join(footer)
+
+
+def letterhead_text(pages, footer_lines=8):
+    """The first page's letterhead and footer, without the transactions."""
+    header, footer = letterhead_parts(pages, footer_lines)
+    return "\n".join(part for part in (header, footer) if part)
+
+
+def detect_statement_bank(pages):
+    """
+    The bank family of a statement, or None.
+
+    Payee names and references in transactions can mention other banks, so
+    the letterhead above the transaction table decides. Only when it names
+    no bank is the page footer used, and there only BICs and legal names.
+    """
+    header, footer = letterhead_parts(pages)
+    return detect_bank(header) or detect_bank(footer, FOOTER_MARKERS)

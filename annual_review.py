@@ -40,6 +40,8 @@ from finance_analyzer import (
     draw_readable_donut_chart,
     extract_statement_folder_name,
     get_pdf_header_text,
+    read_report_text,
+    spreadsheet_safe,
 )
 
 MONTH_ABBREVIATIONS = [
@@ -480,6 +482,7 @@ def read_transactions_csv(path):
 
     df = df[REQUIRED_COLUMNS].copy()
     if not df.empty:
+        df["Description"] = df["Description"].map(read_report_text)
         df["Amount"] = parse_amounts(df["Amount"])
     return df
 
@@ -1000,13 +1003,13 @@ def run_annual_review(year, output_root, rules, pdf_folder=None):
     shutil.rmtree(staging_dir, ignore_errors=True)
     staging_dir.mkdir()
     try:
-        transactions.drop(columns=["Month_Number"]).to_csv(
+        spreadsheet_safe(transactions.drop(columns=["Month_Number"])).to_csv(
             staging_dir / "annual_transactions.csv", index=False, encoding="utf-8-sig"
         )
         monthly.to_csv(staging_dir / "monthly_totals.csv", index=False, encoding="utf-8-sig")
         neutral = transactions[transactions["Group"] == "Neutral"]
         if not neutral.empty:
-            neutral[NEUTRAL_COLUMNS].to_csv(
+            spreadsheet_safe(neutral[NEUTRAL_COLUMNS]).to_csv(
                 staging_dir / "neutral_transactions.csv", index=False, encoding="utf-8-sig"
             )
         if not category_table.empty:
