@@ -17,8 +17,12 @@ Notable changes to this project are documented here.
 - Tests for the year-end review using made-up report folders.
 - `python setup_check.py` checks the Python version, the required packages and the category rules, and says what to install when something is missing. Both scripts run the same check at start-up instead of failing with an import traceback.
 - `finance_analyzer.py --no-open` skips opening the chart; `--help` lists the options.
+- Support for more German banks. The bank is detected from the statement's letterhead and footer, then the matching parser runs (`bank_parsers.py`): Deutsche Bank and Postbank (same layout since 2023), Commerzbank, ING, Volks- und Raiffeisenbanken (Atruvia layout with S/H markers), and DKB (layout until 2023). The year-end review reads these banks' PDFs too.
+- Balance check: the extracted transactions are compared with the statement's opening and closing balance, and a warning is printed and logged when they don't add up.
+- Statement months are also read from `neuer Kontostand vom DD.MM.YYYY` and `Kontoauszug <Monat> YYYY` headers.
 
 ### Changed
+- Deutsche Bank / Postbank parser: the repeated table header and page-footer lines at a page break no longer leak into the previous transaction's description.
 - Larger text in the monthly and year-end charts (titles, percentages, legends), so the labels stay readable when the image is scaled down; README example charts regenerated.
 - The monthly chart is drawn without a GUI toolkit, so a missing or broken Tcl/Tk no longer stops a run or sends the PDF to `error/`. After a successful run the saved chart opens in the default image viewer instead of a matplotlib window, and the script no longer waits for that window to be closed.
 - README reorganised for new users: quick start, step-by-step Windows installation, getting updates and trying a branch, troubleshooting table, and an example year-end chart.

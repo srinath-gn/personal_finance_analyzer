@@ -24,6 +24,7 @@ from pathlib import Path
 from datetime import datetime
 import logging
 
+import bank_parsers
 from categorizer import RuleConfigError, RuleSet
 
 # --- CONFIGURATION ---
@@ -239,6 +240,45 @@ def extract_statement_folder_name_from_text(header_text):
                 "Found a date range, but the end date was invalid: %s",
                 period_match.group(0),
             )
+
+    # Priority 2b:
+    # Closing balance date, e.g. 'neuer Kontostand vom 31.01.2027'
+    # (Volksbank / DKB), or a month name, e.g. 'Kontoauszug Januar 2027'
+    # (ING). Both name the statement month more reliably than the first
+    # date that happens to appear in the header.
+    closing_match = re.search(
+        r"neuer\s+kontostand\s+vom\s+" + date_pattern,
+        normalized_text,
+        flags=re.IGNORECASE,
+    )
+
+    if closing_match:
+        try:
+            return datetime(
+                int(closing_match.group(3)),
+                int(closing_match.group(2)),
+                int(closing_match.group(1)),
+            ).strftime("%b %Y")
+        except ValueError:
+            pass
+
+    statement_months = {**GERMAN_MONTHS, **ENGLISH_MONTHS}
+    statement_month_names = "|".join(
+        re.escape(name)
+        for name in sorted(statement_months.keys(), key=len, reverse=True)
+    )
+    statement_month_match = re.search(
+        rf"kontoauszug\s+({statement_month_names})\s+(\d{{4}})\b",
+        normalized_text,
+        flags=re.IGNORECASE,
+    )
+
+    if statement_month_match:
+        return datetime(
+            int(statement_month_match.group(2)),
+            statement_months[statement_month_match.group(1).lower()],
+            1,
+        ).strftime("%b %Y")
 
     # Priority 3:
     # Any individual numeric date in the header.
@@ -716,9 +756,86 @@ def write_completion_marker(output_dir, pdf_file):
 # --- 1. DATA PROCESSING LOGIC ---
 
 
+def is_page_furniture(line):
+    """
+    True for lines that repeat on every page of a Deutsche Bank / Postbank
+    statement rather than belonging to a transaction: the table header,
+    the document code in the footer, and the 'Auszug / Seite / IBAN' row.
+    """
+    text = line.strip()
+    lower = text.lower()
+
+    if "buchung" in lower and "valuta" in lower:
+        return True
+    if re.fullmatch(r"\d+/\d+/\d+", text):
+        return True
+    if re.fullmatch(r"\d+\s+\d+\s+\d+\s+DE\d{2}(\s?\d{4}){4}\s?\d{0,2}", text):
+        return True
+    return False
+
+
 class GermanBankParser:
+    """
+    Reads one statement PDF from any supported bank.
+
+    The bank is detected from the statement's letterhead and footer, then
+    the matching layout parser runs (see bank_parsers.py). Statements from
+    an unrecognised bank go through the Deutsche Bank layout, as before.
+    After extract_data(), `bank`, `opening_balance`, `closing_balance`,
+    `balance_status` and `balance_message` describe the result.
+    """
+
     def __init__(self, filepath):
         self.filepath = filepath
+        self.bank = None
+        self.opening_balance = None
+        self.closing_balance = None
+        self.balance_status = "unavailable"
+        self.balance_message = ""
+
+    def extract_data(self):
+        pages = bank_parsers.read_pdf_lines(self.filepath)
+        detected = bank_parsers.detect_bank(bank_parsers.letterhead_text(pages))
+        self.bank = detected or "deutsche_bank"
+
+        if detected is None:
+            logging.info(
+                "Bank not recognised from the letterhead; using the "
+                "Deutsche Bank layout."
+            )
+        else:
+            logging.info(
+                "Detected bank layout: %s",
+                bank_parsers.SUPPORTED_BANKS[self.bank],
+            )
+
+        if self.bank == "deutsche_bank":
+            df = self._extract_deutsche_bank()
+            self.opening_balance, self.closing_balance = (
+                bank_parsers.balances_from_pages(pages)
+            )
+        else:
+            print(f"Processing {self.filepath}...")
+            parsed = bank_parsers.parse_pages(self.bank, pages)
+            df = parsed.to_dataframe()
+            self.opening_balance = parsed.opening_balance
+            self.closing_balance = parsed.closing_balance
+            print(
+                f"Extracted {len(df)} transactions "
+                f"({bank_parsers.SUPPORTED_BANKS[self.bank]} layout)."
+            )
+
+        self.df = df
+        self.balance_status, self.balance_message = bank_parsers.check_balances(
+            df, self.opening_balance, self.closing_balance
+        )
+
+        if self.balance_status == "mismatch":
+            logging.warning("Balance check: %s", self.balance_message)
+        else:
+            logging.info("Balance check: %s", self.balance_message)
+
+        return df
 
     @staticmethod
     def parse_german_float(value_str):
@@ -744,7 +861,8 @@ class GermanBankParser:
         except ValueError:
             return 0.0
 
-    def extract_data(self):
+    def _extract_deutsche_bank(self):
+        """Deutsche Bank / Postbank layout: 'Buchung' / 'Valuta' table."""
         print(f"Processing {self.filepath}...")
         transactions = []
 
@@ -833,8 +951,10 @@ class GermanBankParser:
                             ).strip()
                             current_tx["Description"] += " " + line_content
                         else:
-                            # Avoid page numbers within the table
-                            if "seite" not in line_lower:
+                            # Avoid page numbers and page-break furniture
+                            # (repeated table header, document codes,
+                            # 'Auszug Seite IBAN' line) within the table.
+                            if "seite" not in line_lower and not is_page_furniture(line):
                                 current_tx["Description"] += " " + line.strip()
 
         # Append final transaction
@@ -1263,8 +1383,13 @@ def main(argv=None):
 
         if df.empty:
             reason = (
-                "No transactions were extracted. The 'Buchung' / 'Valuta' "
-                "header may be missing, or the PDF format may have changed."
+                "No transactions were extracted "
+                f"({bank_parsers.SUPPORTED_BANKS[parser.bank]} layout). "
+                "The statement's transaction table was not found, so the "
+                "bank may not be supported yet or its PDF format may have "
+                "changed. Supported banks: "
+                + ", ".join(bank_parsers.SUPPORTED_BANKS.values())
+                + "."
             )
 
             logging.error(reason)
@@ -1278,6 +1403,19 @@ def main(argv=None):
             )
 
             return 1
+
+        bank_label = bank_parsers.SUPPORTED_BANKS[parser.bank]
+        print(f"Bank layout: {bank_label}")
+
+        if parser.balance_status == "mismatch":
+            print(
+                "\nWARNING: Balance check failed. "
+                f"{parser.balance_message}\n"
+                "The report is still created. Please compare it with the "
+                "statement before relying on the totals.\n"
+            )
+        elif parser.balance_status == "ok":
+            print(f"Balance check passed: {parser.balance_message}")
 
         raw_csv_path = output_dir / "raw_transactions.csv"
         df.to_csv(raw_csv_path, index=False, encoding="utf-8-sig")

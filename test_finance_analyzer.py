@@ -929,5 +929,204 @@ class TestAnnualReview(RulesTestCase):
             self.assertIsNone(run_annual_review(2026, root, self.rules))
 
 
+
+# --- Bank detection and per-bank parsers (made-up data only) ---------------
+
+from bank_parsers import (  # noqa: E402
+    Line,
+    Word,
+    check_balances,
+    detect_bank,
+    infer_year,
+    letterhead_text,
+    parse_german_amount,
+    parse_pages,
+)
+from datetime import date  # noqa: E402
+
+
+def page(*texts):
+    return [Line.from_text(text) for text in texts]
+
+
+class TestBankDetection(unittest.TestCase):
+    def test_banks_are_recognised_from_name_or_bic(self):
+        cases = {
+            "Deutsche Bank AG, Filiale Musterstadt": "deutsche_bank",
+            "Postbank Filiale Braunschweig": "deutsche_bank",
+            "COMMERZBANK Kontoauszug vom 31.08.2026": "commerzbank",
+            "ING-DiBa AG · 60628 Frankfurt am Main": "ing",
+            "Volksbank Musterstadt eG": "volksbank",
+            "Raiffeisenbank Beispieltal eG": "volksbank",
+            "BIC GENODEF1XXX": "volksbank",
+            "Deutsche Kreditbank, Taubenstr. 7-9, 10117 Berlin": "dkb",
+            "Musterbank Kontoauszug": None,
+        }
+        for text, bank in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(detect_bank(text), bank)
+
+    def test_payee_names_in_transactions_do_not_change_the_bank(self):
+        pages = [
+            page(
+                "Volksbank Musterstadt eG",
+                "Kontoauszug Nr. 1/2027",
+                "Bu-Tag Wert Vorgang",
+                "02.01. 02.01. Überweisung ING-DiBa Commerzbank 10,00 S",
+            )
+            + page(*["Fußzeile"] * 8)
+        ]
+        self.assertEqual(detect_bank(letterhead_text(pages)), "volksbank")
+
+
+class TestAmounts(unittest.TestCase):
+    def test_all_sign_styles(self):
+        self.assertEqual(parse_german_amount("+ 1.050,00"), 1050.0)
+        self.assertEqual(parse_german_amount("-150,00"), -150.0)
+        self.assertEqual(parse_german_amount("45,30-"), -45.30)
+        self.assertEqual(parse_german_amount("1.050,00 S"), -1050.0)
+        self.assertEqual(parse_german_amount("56,38 H"), 56.38)
+        self.assertIsNone(parse_german_amount("Seite 1 von 2"))
+
+    def test_year_is_inferred_across_new_year(self):
+        end = date(2027, 1, 31)
+        self.assertEqual(infer_year("30.12.", end), "30.12.2026")
+        self.assertEqual(infer_year("02.01.", end), "02.01.2027")
+
+    def test_balance_check(self):
+        df = pd.DataFrame({"Amount": [100.0, -40.0]})
+        self.assertEqual(check_balances(df, 10.0, 70.0)[0], "ok")
+        self.assertEqual(check_balances(df, 10.0, 80.0)[0], "mismatch")
+        self.assertEqual(check_balances(df, None, 80.0)[0], "unavailable")
+
+
+class TestBankParsers(unittest.TestCase):
+    def assertRows(self, parsed, expected):
+        rows = [(t["Date"], t["Amount"]) for t in parsed.transactions]
+        self.assertEqual(rows, expected)
+
+    def test_commerzbank(self):
+        pages = [
+            page(
+                "COMMERZBANK",
+                "Kontoauszug vom 31.08.2026",
+                "Alter Kontostand vom 31.07.2026 2.000,00",
+                "Angaben zu den Umsätzen Valuta zu Ihren Lasten zu Ihren Gunsten",
+                "Buchungsdatum: 03.08.2026",
+                "REWE MARKT GMBH 03.08 45,30-",
+                "Kartenzahlung",
+                "Buchungsdatum: 04.08.2026",
+                "ARBEITGEBER GMBH 04.08 3.100,00",
+                "Gehalt August 2026",
+                "Neuer Kontostand vom 31.08.2026 5.054,70",
+            )
+        ]
+        parsed = parse_pages("commerzbank", pages)
+        self.assertRows(parsed, [("03.08.2026", -45.30), ("04.08.2026", 3100.0)])
+        self.assertEqual(parsed.transactions[0]["Description"], "REWE MARKT GMBH Kartenzahlung")
+        self.assertEqual((parsed.opening_balance, parsed.closing_balance), (2000.0, 5054.70))
+
+    def test_ing(self):
+        pages = [
+            page(
+                "ING-DiBa AG",
+                "Girokonto Nummer 0123456789",
+                "Kontoauszug Januar 2027",
+                "Alter Saldo 500,00 Euro",
+                "Neuer Saldo 2.410,01 Euro",
+                "Buchung Buchung / Verwendungszweck Betrag (EUR)",
+                "Valuta",
+                "02.01.2027 Lastschrift STADTWERKE MUSTERSTADT -89,99",
+                "02.01.2027 Strom Januar",
+                "Mandat: M-123",
+                "15.01.2027 Gehalt/Rente ARBEITGEBER GMBH 2.000,00",
+                "15.01.2027 Gehalt Januar",
+                "Seite 1 von 1",
+            )
+        ]
+        parsed = parse_pages("ing", pages)
+        self.assertRows(parsed, [("02.01.2027", -89.99), ("15.01.2027", 2000.0)])
+        self.assertEqual(
+            parsed.transactions[0]["Description"],
+            "Lastschrift STADTWERKE MUSTERSTADT Strom Januar Mandat: M-123",
+        )
+        self.assertEqual((parsed.opening_balance, parsed.closing_balance), (500.0, 2410.01))
+
+    def test_volksbank_soll_haben_and_page_break(self):
+        pages = [
+            page(
+                "Volksbank Musterstadt eG",
+                "Kontoauszug Nr. 1/2027 erstellt am 31.01.2027",
+                "Bu-Tag Wert Vorgang",
+                "alter Kontostand vom 31.12.2026 1.500,00 H",
+                "30.12. 30.12. Basislastschrift 45,00 S",
+                "STADTWERKE MUSTERSTADT",
+                "Übertrag auf Blatt 2 1.455,00 H",
+                "Volksbank Musterstadt eG · Sitz Musterstadt",
+            ),
+            page(
+                "Bu-Tag Wert Vorgang",
+                "Übertrag von Blatt 1 1.455,00 H",
+                "02.01. 02.01. Lohn/Gehalt 2.800,00 H",
+                "ARBEITGEBER GMBH",
+                "neuer Kontostand vom 31.01.2027 4.255,00 H",
+            ),
+        ]
+        parsed = parse_pages("volksbank", pages)
+        self.assertRows(parsed, [("30.12.2026", -45.0), ("02.01.2027", 2800.0)])
+        self.assertEqual(
+            parsed.transactions[0]["Description"], "Basislastschrift STADTWERKE MUSTERSTADT"
+        )
+        self.assertEqual((parsed.opening_balance, parsed.closing_balance), (1500.0, 4255.0))
+
+    def test_dkb_columns_decide_the_sign(self):
+        header = Line(
+            [Word("Bu.Tag", 50, 80), Word("Wert", 90, 110), Word("Vorgang", 120, 160),
+             Word("Belastung", 380, 420), Word("in", 422, 430), Word("EUR", 432, 450),
+             Word("Gutschrift", 470, 510), Word("in", 512, 520), Word("EUR", 522, 540)]
+        )
+
+        def tx(text, amount, x1):
+            line = Line.from_text(text, start=50)
+            line.words.append(Word(amount, x1 - 30, x1))
+            return line
+
+        pages = [
+            page(
+                "Deutsche Kreditbank, Taubenstr. 7-9, 10117 Berlin",
+                "Kontoauszug Nummer 001 / 2027 vom 02.12.2026 bis 02.01.2027",
+            )
+            + [
+                header,
+                tx("28.12. 28.12. Dauerauftrag", "700,00", 445),
+                Line.from_text("Vermieter Beispiel"),
+                tx("02.01. 02.01. Zahlungseingang", "50,00", 535),
+                Line.from_text("ALTER KONTOSTAND 1.000,00 H EUR"),
+                Line.from_text("NEUER KONTOSTAND 350,00 H EUR"),
+            ]
+        ]
+        parsed = parse_pages("dkb", pages)
+        self.assertRows(parsed, [("28.12.2026", -700.0), ("02.01.2027", 50.0)])
+        self.assertEqual((parsed.opening_balance, parsed.closing_balance), (1000.0, 350.0))
+
+
+class TestStatementPeriodOtherBanks(unittest.TestCase):
+    def test_ing_month_name_header(self):
+        self.assertEqual(
+            extract_statement_folder_name_from_text(
+                "01.12.2026 Lastschrift ... Kontoauszug Januar 2027 Datum 01.02.2027"
+            ),
+            "Jan 2027",
+        )
+
+    def test_closing_balance_date_names_the_month(self):
+        self.assertEqual(
+            extract_statement_folder_name_from_text(
+                "alter Kontostand vom 31.12.2026 ... neuer Kontostand vom 31.01.2027"
+            ),
+            "Jan 2027",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

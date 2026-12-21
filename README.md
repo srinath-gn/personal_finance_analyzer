@@ -38,7 +38,7 @@ python -m pip install -r requirements.txt
 python setup_check.py
 ```
 
-Then put one Deutsche Bank statement PDF into the `inbox` folder and run:
+Then put one statement PDF from a [supported bank](#supported-banks) into the `inbox` folder and run:
 
 ```powershell
 python finance_analyzer.py
@@ -58,8 +58,27 @@ cd personal_finance_analyzer
 - Python 3.10 or later. Tcl/Tk is **not** needed: charts are saved as images and opened in your normal image viewer.
 - Three Python packages, listed in `requirements.txt`: pdfplumber, pandas and matplotlib.
 - A text-based, not scanned, German bank-statement PDF.
-- The parser is tuned for the Deutsche Bank layout; other banks may require parser changes.
+- A statement from one of the [supported banks](#supported-banks).
 - Everything runs locally on your computer. No account, internet service or upload is involved.
+
+## Supported banks
+
+The bank is recognised automatically from the statement's letterhead and footer (bank name or BIC), and the matching layout parser is used.
+
+| Bank | Layout | Tested with |
+|---|---|---|
+| Deutsche Bank | `Buchung / Valuta` table, `+`/`-` amounts | Real statements |
+| Postbank | Same as Deutsche Bank since Postbank moved to Deutsche Bank's systems in 2023 | Postbank's official sample statement |
+| Commerzbank | `Buchungsdatum:` blocks, `zu Ihren Lasten / zu Ihren Gunsten` columns | Made-up statement built from public parser fixtures |
+| ING | `Buchung / Verwendungszweck / Betrag (EUR)`, signed amounts | ING's official sample statement |
+| Volksbank, Raiffeisenbank and other banks on the Atruvia system | `Bu-Tag / Wert / Vorgang`, `S`/`H` after each amount | Made-up statement in the Atruvia layout |
+| DKB | `Bu.Tag / Wert / Belastung / Gutschrift` columns, the layout used until 2023 | Public example statement |
+
+Sparkasse is not supported: no sample statement is publicly available to build and test a parser against.
+
+Statements from an unrecognised bank are read with the Deutsche Bank layout, as before. If no transactions are found, the PDF goes to `error/` with an explanation that lists the supported banks.
+
+After extracting the transactions, the tool checks them against the statement's own opening and closing balance. When they don't add up, it prints a warning (and logs it) so you can compare the report with the statement. The report is still created.
 
 ## Installation, step by step
 
@@ -132,7 +151,7 @@ What happens during a run:
 1. The category rules are validated. If they are invalid, nothing is processed.
 2. The statement period is read from the header, for example `Kontoauszug vom 01.08.2026 bis 31.08.2026`. If the header cannot be read, a file name such as `DBBankStmtAug2024.pdf` is used instead.
 3. A report folder named after the end date is created, for example `Aug 2026`.
-4. The transactions are extracted and categorized, and the CSV files, chart, a copy of the PDF and a completion marker are saved.
+4. The bank is recognised, the transactions are extracted with that bank's layout and checked against the statement's opening and closing balance, then categorized, and the CSV files, chart, a copy of the PDF and a completion marker are saved.
 5. The original PDF is moved to `archive/`.
 
 If processing fails, the PDF is moved to `error/` together with a `.error.txt` file explaining why. Fix the cause, move the PDF back to `inbox/`, and run again.
@@ -287,7 +306,7 @@ If `git switch` says your local changes would be overwritten, you edited a track
 | The chart did not open | It is still saved in the report folder; open `financial_report.png` from there. |
 | `No PDF found in inbox` | Put the statement PDF in the `inbox` folder of the project, or the folder set as `INPUT_FOLDER` in `config.py`. |
 | `More than one PDF is in the inbox` | Leave exactly one PDF in `inbox/` and run again; nothing was moved. |
-| The PDF ended up in `error/` | Read the `.error.txt` file next to it. Scanned PDFs and other banks' layouts are not supported. |
+| The PDF ended up in `error/` | Read the `.error.txt` file next to it. Scanned PDFs and banks outside the [supported list](#supported-banks) are not supported. |
 | Many transactions are in `Other` | See [Improving categorization](#improving-categorization). |
 
 ### Logs
@@ -552,7 +571,8 @@ Use fictional, synthetic data for public examples and regression tests.
 
 - Scanned, image-only PDFs are not supported.
 - Some older PDFs have corrupted text layers and may fail extraction.
-- Other banks' layouts may need parser changes.
+- Only the [supported banks](#supported-banks) are read. Sparkasse and DKB's layout since 2023 are not supported yet.
+- The Commerzbank, ING, Volksbank and DKB parsers were built from sample and made-up statements, not from many real ones. Check the balance-check message on your first run.
 - Keyword-based categorization depends on the text extracted from the PDF.
 - Merchant-name variations may need additional rules.
 - Short public prefixes and broad private keywords can produce false matches.
