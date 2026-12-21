@@ -27,7 +27,11 @@ Categories are configurable through public JSON rules and optional private merch
 
 ## Quick start
 
-If Python and Git are already installed, these commands set everything up and create your first report (Windows PowerShell):
+New to Python or the command line? Skip this section and follow [Installation, step by step](#installation-step-by-step) instead.
+
+If Python and Git are already installed, these commands set everything up. Type them one line at a time.
+
+**Windows (PowerShell):**
 
 ```powershell
 git clone https://github.com/srinath-gn/personal_finance_analyzer
@@ -38,19 +42,30 @@ python -m pip install -r requirements.txt
 python setup_check.py
 ```
 
-Then put one statement PDF from a [supported bank](#supported-banks) into the `inbox` folder and run:
+**macOS or Linux (Terminal):**
+
+```bash
+git clone https://github.com/srinath-gn/personal_finance_analyzer
+cd personal_finance_analyzer
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python setup_check.py
+```
+
+The last command should end with `Ready.` Then [download a statement PDF](#1-get-your-statement-pdf) from a [supported bank](#supported-banks), put it in the `inbox` folder, and run:
 
 ```powershell
 python finance_analyzer.py
 ```
 
-The report appears in `output\<Month Year>\` and the chart opens in your image viewer. At the end of the year, run `python annual_review.py 2026` for the year-end review.
+The report appears in `output/<Month Year>/`, for example `output/Aug 2026/`, and the chart opens in your image viewer. At the end of the year, run `python annual_review.py 2026` for the year-end review.
 
-Each time you open a new PowerShell window, go to the project folder and activate the environment again before running the tool:
+**Every time you come back:** open a new PowerShell or Terminal window, go to the project folder and switch the environment on again before running the tool. The prompt then starts with `(.venv)`.
 
 ```powershell
-cd personal_finance_analyzer
-.\.venv\Scripts\Activate.ps1
+cd C:\path\to\personal_finance_analyzer   # the folder you cloned or unzipped
+.\.venv\Scripts\Activate.ps1              # macOS/Linux: source .venv/bin/activate
 ```
 
 ## Requirements
@@ -128,24 +143,53 @@ It prints the Python version and packages in use, validates the category rules, 
 
 ## Monthly report
 
-```text
-Download statement PDF → put it in inbox/ → python finance_analyzer.py → open the report folder
-```
+In short: download the statement PDF, put it in `inbox/`, run `python finance_analyzer.py`, and open the report folder.
 
-1. Put exactly one statement PDF in `inbox/`. You normally do not need to rename it.
-2. Run:
+### 1. Get your statement PDF
+
+Log in to your bank's online banking in a web browser and open the mailbox for statements. Banks call it `Postfach`, `Kontoauszüge`, `Dokumente` or `Elektronisches Postfach`. Download the statement for the month you want as a PDF. Most banking apps can also share or save the PDF.
+
+Use the PDF exactly as the bank provides it. A scan or a photo of a paper statement does not work, because the tool needs the text inside the PDF.
+
+### 2. Put it in the inbox and run the tool
+
+1. Put exactly one statement PDF in the `inbox` folder inside the project folder. You do not need to rename it.
+2. With the environment switched on (the prompt starts with `(.venv)`), run:
 
    ```powershell
    python finance_analyzer.py
    ```
 
-3. The chart opens in your default image viewer, and the report is in a folder such as:
+### 3. Check the result
 
-   ```text
-   output/Aug 2026/
-   ```
+The chart opens in your default image viewer, and all files are in a folder named after the statement month, such as `output/Aug 2026/`. Open `final_report.csv` in Excel or LibreOffice to see every transaction with its category.
+
+Look for the balance check on screen. It compares the transactions the tool found with the opening and closing balance printed on the statement:
+
+```text
+Balance check passed: Transactions match the statement balances (1,207.86 -> 2,676.64).
+```
+
+means every transaction was read. If you see this instead:
+
+```text
+WARNING: Balance check failed. Transactions add up to ..., but the balance changed by ...
+```
+
+some lines were missed or misread. The report is still created, but compare it with the statement before relying on the totals.
+
+The original PDF is moved to `archive/`, so the inbox is empty for next time.
+
+### Several months at once
+
+The tool handles one statement per run. To catch up on several months, repeat steps 2 and 3 for each PDF: put one in the inbox, run, then the next. If you only want the year-end overview, you can skip the monthly runs and use [Statement PDFs only](#statement-pdfs-only).
+
+### Options
 
 Use `python finance_analyzer.py --no-open` if you do not want the chart to open, and `--help` to see the options.
+
+<details>
+<summary>What happens during a run, and what to do when it fails or the month already exists</summary>
 
 What happens during a run:
 
@@ -162,6 +206,8 @@ If the month's folder already exists, the script asks you to choose:
 - `O` — overwrite the existing report folder after typing `YES`. This deletes its existing contents.
 - `C` — cancel; the input PDF stays in the inbox.
 - `N` — create a numbered folder such as `Aug 2026[1]` or `Aug 2026[2]`.
+
+</details>
 
 ### Configuration
 
@@ -191,7 +237,8 @@ The review reads every completed `output/<Mon> 2026/` folder and writes `output/
 
 If a month folder has no transactions CSV, the review reads the statement PDF(s) in it with the monthly parser. Every PDF in a folder counts as a statement for the period in its own header, even if it was filed in another month's folder.
 
-### Monthly, quarterly, half-yearly and annual statements
+<details>
+<summary>Quarterly, half-yearly and annual statements: how overlapping statements are combined</summary>
 
 The aim is to cover every month of the year exactly once:
 
@@ -204,6 +251,8 @@ The aim is to cover every month of the year exactly once:
 - Among statements with the same period, a finished report folder beats an older one and a PDF, an original file beats a numbered copy (`statement[1].pdf`), and then the newest wins. Exact copies are listed as "same transactions as".
 
 Report folder names may also be ones you made by hand for older versions: German or full month names (`Mär 2025`, `Dezember 2025`), no space (`Jan2025`), or `2025-01`. A folder with the year in its name and report files inside, but a name that is not recognized (such as `Feb 2025 - Copy`), is listed in the summary with a hint to rename it.
+
+</details>
 
 ### Statement PDFs only
 
@@ -226,7 +275,8 @@ Each PDF's month is read from the statement period in its header, or from a file
 | `annual_report.png` | Income vs. spending by month, spending by category, fixed vs. one-time costs |
 | `neutral_transactions.csv` | Every neutral transaction (own-account transfers, deposits) with the keyword and rule that marked it; only written when there are any |
 
-### How it behaves
+<details>
+<summary>How the review behaves: categories, month boundaries, duplicates, neutral transactions and reruns</summary>
 
 - Transactions are re-categorized with your **current** rules, so all months use the same categories even if you added private rules after older months were processed.
 - Each transaction counts in the month of its own date. Rows without a usable date count in the statement's month. A statement covering several months is split across them. Edge days can therefore differ slightly from the monthly reports.
@@ -235,6 +285,8 @@ Each PDF's month is read from the statement period in its header, or from a file
 - A folder or PDF that cannot be read is listed under "not used" with the reason; it does not stop the review.
 - Missing months do not stop the review; they are listed as a warning and shown greyed out in the chart.
 - Rerunning the review replaces the files in `Annual YYYY/`; other files you put there are kept. The new files are built first and swapped in at the end. If one of the old files is open, for example in Excel, the review stops with a message and the previous review stays complete. The summary shows when it was generated. Monthly report folders are never changed.
+
+</details>
 
 ## Output
 
@@ -258,6 +310,13 @@ The final report includes:
 | `Is_Neutral` | Whether the matched category is marked neutral |
 | `Matched_By` | `private`, `public`, `payment_wrapper`, or `fallback` |
 | `Matched_Keyword` | Keyword responsible for the match; empty for a generic fallback |
+
+A few terms used in the report and this README:
+
+- **Neutral**: money that only moves between your own accounts, such as a transfer to your savings account or a rent deposit. It is neither income nor spending, so it is left out of the charts and totals.
+- **Other**: no rule recognised the transaction. See [Teach it your shops and payees](#teach-it-your-shops-and-payees).
+- **Fixed / Recurring**: costs that come back regularly, such as rent, insurance or subscriptions. **One-Time / Adhoc** is everything else.
+- **Payment wrapper**: a payment service such as PayPal or SumUp. Its name alone doesn't say what you bought, so these stay in `Other` unless you add a rule.
 
 Neutral transactions remain visible in the CSV but are excluded from the income and expenditure charts.
 
@@ -310,7 +369,7 @@ If `git switch` says your local changes would be overwritten, you edited a track
 | `No PDF found in inbox` | Put the statement PDF in the `inbox` folder of the project, or the folder set as `INPUT_FOLDER` in `config.py`. |
 | `More than one PDF is in the inbox` | Leave exactly one PDF in `inbox/` and run again; nothing was moved. |
 | The PDF ended up in `error/` | Read the `.error.txt` file next to it. Scanned PDFs and banks outside the [supported list](#supported-banks) are not supported. |
-| Many transactions are in `Other` | See [Improving categorization](#improving-categorization). |
+| Many transactions are in `Other` | See [Teach it your shops and payees](#teach-it-your-shops-and-payees). |
 
 ### Logs
 
@@ -329,6 +388,55 @@ This creates a separate debug log that may contain raw statement text and sensit
 Do not publish logs, real transaction descriptions, source statements, or report screenshots without carefully removing personal information.
 
 ## Customising categories
+
+### Teach it your shops and payees
+
+Most transactions are recognised automatically. When something lands in `Other`, you can teach the tool what it is, without changing any Python code. For example, if your local café `Cafe Sonnenschein` shows up as `Other`:
+
+1. Create your personal rules file by copying the template. Do this only once; if `rules/private_categories.json` already exists, skip to step 2. On macOS/Linux use `cp` instead of `Copy-Item`.
+
+   ```powershell
+   Copy-Item rules/private_categories.example.json rules/private_categories.json
+   ```
+
+2. Open `rules/private_categories.json` in a text editor such as Notepad or VS Code, and replace the example entries in `merchants` with your own. Each entry is the category name, `expense` or `income`, and a list of words that appear in the transaction description:
+
+   ```json
+   {
+     "version": 1,
+     "merchants": [
+       ["Dining", "expense", ["cafe sonnenschein"]],
+       ["Groceries", "expense", ["hofladen meier", "biomarkt am eck"]]
+     ]
+   }
+   ```
+
+   Capital letters don't matter. Put a comma between entries, but not after the last one.
+
+3. Check the file for typos:
+
+   ```powershell
+   python setup_check.py
+   ```
+
+   It says `Category rules OK`, or names the line with the problem.
+
+4. Run the statement again. The next report uses the new rule, and the year-end review applies it to every month.
+
+The category name must be one of these, spelled exactly as shown:
+
+| Spending | Income | Neutral (left out of totals) |
+|---|---|---|
+| Housing, Mandatory Fees, Utilities & Telecom, Insurance, Healthcare, Childcare & Schooling, Courses & Learning, Groceries, Dining, Transport, Travel, Subscriptions, Fitness, Leisure & Culture, Shopping, Fees & Interest, Government, Legal & Taxes, Donations, ATM Withdrawal | Salary, Benefits, Rental Income, Parking Income, Refunds & Reimbursements | Transfers, Deposits |
+
+`Fitness, Leisure & Culture` and `Government, Legal & Taxes` are each one category with a comma in its name. The full list with its built-in keywords is in `rules/default_categories.json`.
+
+`rules/private_categories.json` stays on your computer: Git ignores it, so it is never uploaded.
+
+The rest of this section explains the rule files in detail. You only need it to add a new category or understand why a rule matched.
+
+<details>
+<summary>Rule files in detail: format, matching order, direction, payment providers and validation</summary>
 
 Categorization is configured in JSON files rather than hard-coded keyword lists in `finance_analyzer.py`.
 
@@ -486,6 +594,8 @@ After a run:
 5. Rerun the statement, preferably using a new numbered report folder for comparison.
 
 Not every one-off transaction needs a permanent rule. Keep uncertain descriptions in `Other` rather than forcing an unreliable classification.
+
+</details>
 
 ## Behaviour summary
 

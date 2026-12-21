@@ -21,6 +21,9 @@ Notable changes to this project are documented here.
 - Balance check: the extracted transactions are compared with the statement's opening and closing balance, and a warning is printed and logged when they don't add up. The balances themselves are shown on screen only, not written to the log.
 - Statement months are also read from `neuer Kontostand vom DD.MM.YYYY` and `Kontoauszug <Monat> YYYY` headers.
 
+### Documentation
+- README rewritten for first-time users: macOS/Linux commands in the Quick start, how to download a statement PDF from online banking, how to process several months, what a passed or failed balance check looks like, a step-by-step example for adding your own shops to a category with the list of category names, and a short glossary. Detailed rules (overlapping statements, matching order, validation) are folded into collapsible sections.
+
 ### Security
 - CSV reports are safe to open in Excel or LibreOffice: a description that starts with `=`, `+`, `-` or `@` (for example a payee named like a formula) gets a leading `'` so it is shown as text and never runs as a formula. The year-end review removes the `'` again when it reads the CSVs.
 - `requirements.txt` now needs pdfplumber 0.11.9 or later, which brings a pdfminer.six without the unsafe font-file loading of CVE-2025-64512. `setup_check.py` stops with an update instruction when an older pdfminer.six is installed. Run `python -m pip install -U -r requirements.txt` once.
