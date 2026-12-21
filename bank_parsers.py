@@ -19,6 +19,9 @@ Supported layouts:
                    full dates, signed amounts)
     volksbank      Volks- und Raiffeisenbanken and other banks on the
                    Atruvia system ("Bu-Tag / Wert / Vorgang", S/H markers)
+    sparkasse      Sparkasse ("Buchung / Wert / Vorgang / Verwendungszweck /
+                   Betrag (EUR)", full dates, '-' for debits, '+' after
+                   credits). Built from a synthetic test statement only.
     dkb            DKB, layout used until 2023 ("Bu.Tag / Wert / Belastung /
                    Gutschrift" columns)
 """
@@ -34,6 +37,7 @@ import pandas as pd
 
 SUPPORTED_BANKS = {
     "deutsche_bank": "Deutsche Bank / Postbank",
+    "sparkasse": "Sparkasse",
     "commerzbank": "Commerzbank",
     "ing": "ING",
     "volksbank": "Volksbank / Raiffeisenbank",
@@ -166,6 +170,7 @@ BANK_MARKERS = [
     ("dkb", [r"\bBYLADEM1001\b", r"deutsche kreditbank", r"\bDKB\b"]),
     ("ing", [r"\bINGDDEFF", r"ING-DiBa", r"\bwww\.ing\.de\b"]),
     ("commerzbank", [r"\bCOBADE", r"\bcommerzbank\b"]),
+    ("sparkasse", [r"\bsparkasse\b", r"sparkassen-finanzgruppe"]),
     (
         "volksbank",
         [
@@ -206,7 +211,7 @@ CLOSING_KEYWORDS = ("neuer saldo", "neuer kontostand")
 
 
 def _balance_amount(text):
-    """Return the last amount on a line, respecting signs and S/H markers."""
+    """Return the first amount on a line, respecting signs and S/H markers."""
     matches = list(
         re.finditer(rf"([+-]?\s?{AMOUNT_CORE}\s?-?)(\s?[SH]\b)?", text)
     )
@@ -214,8 +219,9 @@ def _balance_amount(text):
     if not matches:
         return None
 
-    last = matches[-1]
-    return parse_german_amount(last.group(0))
+    # The first amount after the label is the balance; later amounts on the
+    # same line belong to other columns (e.g. 'Summe Belastungen').
+    return parse_german_amount(matches[0].group(0))
 
 
 def find_balance(lines, keywords, look_ahead=2, last=False):
@@ -652,7 +658,77 @@ def parse_dkb(pages, header_text=""):
     return _finish("dkb", transactions, _flatten(pages))
 
 
+# --- Sparkasse ---------------------------------------------------------------
+
+SPARKASSE_TX = re.compile(
+    rf"^(?P<booking>\d{{2}}\.\d{{2}}\.\d{{4}})\s+(?P<valuta>\d{{2}}\.\d{{2}}\.\d{{4}})\s+"
+    rf"(?P<desc>.*?)\s+(?P<amount>-?\s?{AMOUNT_CORE})(?:\s?(?P<plus>\+))?$"
+)
+SPARKASSE_SKIP = ("alter kontostand", "neuer kontostand")
+SPARKASSE_STOP = (
+    "zwischensaldo",
+    "übertrag auf",
+    "musterdokument",
+    "seite ",
+    "hinweise zum kontoauszug",
+)
+
+
+def parse_sparkasse(pages, header_text=""):
+    """
+    Sparkasse: columns 'Buchung | Wert | Vorgang / Verwendungszweck |
+    Betrag (EUR)'. A transaction line starts with booking and value date
+    (DD.MM.YYYY) and ends with the amount: '-890,00' for money out,
+    '1.200,00 +' for money in. The opening and closing balance are printed
+    as rows of the same table and are skipped. Page breaks print
+    'Zwischensaldo / Übertrag auf Blatt N' and 'Übertrag von Blatt N'.
+    """
+    transactions = []
+
+    for page in pages:
+        active = False
+
+        for line in page:
+            text = normalize(line.text)
+            lower = text.lower()
+
+            if lower.startswith("buchung") and "betrag" in lower:
+                active = True
+                continue
+
+            if not active:
+                continue
+
+            if lower.startswith(SPARKASSE_STOP) or " seite " in f" {lower} " and " von " in lower:
+                active = False
+                continue
+
+            if lower.startswith("übertrag von"):
+                continue
+
+            match = SPARKASSE_TX.match(text)
+            if match:
+                description = match.group("desc")
+                if description.lower().startswith(SPARKASSE_SKIP):
+                    # Balance rows printed inside the table.
+                    active = not description.lower().startswith("neuer kontostand")
+                    continue
+
+                transactions.append(
+                    {
+                        "Date": match.group("booking"),
+                        "Description": description,
+                        "Amount": parse_german_amount(match.group("amount")),
+                    }
+                )
+            elif transactions:
+                transactions[-1]["Description"] += " " + text
+
+    return _finish("sparkasse", transactions, _flatten(pages))
+
+
 PARSERS = {
+    "sparkasse": parse_sparkasse,
     "commerzbank": parse_commerzbank,
     "ing": parse_ing,
     "volksbank": parse_volksbank,

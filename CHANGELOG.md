@@ -17,7 +17,7 @@ Notable changes to this project are documented here.
 - Tests for the year-end review using made-up report folders.
 - `python setup_check.py` checks the Python version, the required packages and the category rules, and says what to install when something is missing. Both scripts run the same check at start-up instead of failing with an import traceback.
 - `finance_analyzer.py --no-open` skips opening the chart; `--help` lists the options.
-- Support for more German banks. The bank is detected from the statement's letterhead and footer, then the matching parser runs (`bank_parsers.py`): Deutsche Bank and Postbank (same layout since 2023), Commerzbank, ING, Volks- und Raiffeisenbanken (Atruvia layout with S/H markers), and DKB (layout until 2023). The year-end review reads these banks' PDFs too.
+- Support for more German banks. The bank is detected from the statement's letterhead and footer, then the matching parser runs (`bank_parsers.py`): Deutsche Bank and Postbank (same layout since 2023), Commerzbank, ING, Volks- und Raiffeisenbanken (Atruvia layout with S/H markers), DKB (layout until 2023), and Sparkasse (built from a synthetic test statement). The year-end review reads these banks' PDFs too.
 - Balance check: the extracted transactions are compared with the statement's opening and closing balance, and a warning is printed and logged when they don't add up.
 - Statement months are also read from `neuer Kontostand vom DD.MM.YYYY` and `Kontoauszug <Monat> YYYY` headers.
 

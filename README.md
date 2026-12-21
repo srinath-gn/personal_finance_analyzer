@@ -73,8 +73,9 @@ The bank is recognised automatically from the statement's letterhead and footer 
 | ING | `Buchung / Verwendungszweck / Betrag (EUR)`, signed amounts | ING's official sample statement |
 | Volksbank, Raiffeisenbank and other banks on the Atruvia system | `Bu-Tag / Wert / Vorgang`, `S`/`H` after each amount | Made-up statement in the Atruvia layout |
 | DKB | `Bu.Tag / Wert / Belastung / Gutschrift` columns, the layout used until 2023 | Public example statement |
+| Sparkasse | `Buchung / Wert / Vorgang / Verwendungszweck / Betrag (EUR)`, `-` for debits and `+` after credits | AI-generated 5-page test statement with a ground-truth file (all 31 transactions match) |
 
-Sparkasse is not supported: no sample statement is publicly available to build and test a parser against.
+No real Sparkasse statement is publicly available, so the Sparkasse parser is built from a synthetic statement only. Check the balance-check message on your first real Sparkasse statement.
 
 Statements from an unrecognised bank are read with the Deutsche Bank layout, as before. If no transactions are found, the PDF goes to `error/` with an explanation that lists the supported banks.
 
@@ -571,8 +572,8 @@ Use fictional, synthetic data for public examples and regression tests.
 
 - Scanned, image-only PDFs are not supported.
 - Some older PDFs have corrupted text layers and may fail extraction.
-- Only the [supported banks](#supported-banks) are read. Sparkasse and DKB's layout since 2023 are not supported yet.
-- The Commerzbank, ING, Volksbank and DKB parsers were built from sample and made-up statements, not from many real ones. Check the balance-check message on your first run.
+- Only the [supported banks](#supported-banks) are read. DKB's layout since 2023 is not supported yet.
+- The Commerzbank, ING, Volksbank, DKB and Sparkasse parsers were built from sample and made-up statements, not from many real ones. Check the balance-check message on your first run.
 - Keyword-based categorization depends on the text extracted from the PDF.
 - Merchant-name variations may need additional rules.
 - Short public prefixes and broad private keywords can produce false matches.

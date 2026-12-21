@@ -1110,6 +1110,40 @@ class TestBankParsers(unittest.TestCase):
         self.assertEqual((parsed.opening_balance, parsed.closing_balance), (1000.0, 350.0))
 
 
+class TestSparkasseParser(unittest.TestCase):
+    def test_sparkasse_signs_balance_rows_and_page_break(self):
+        pages = [
+            page(
+                "Sparkasse Musterstadt Kontoauszug Nr. 11/2026",
+                "Zeitraum: 01.11.2026 bis 30.11.2026",
+                "Buchung Wert Vorgang / Verwendungszweck Betrag (EUR)",
+                "01.11.2026 01.11.2026 Alter Kontostand vom 31.10.2026 145,20 +",
+                "02.11.2026 02.11.2026 DAUERAUFTRAG -890,00",
+                "Vermieter Beispiel",
+                "Miete November",
+                "Zwischensaldo / Übertrag auf Blatt 2 -744,80",
+                "Seite 1 von 2",
+            ),
+            page(
+                "Buchung Wert Vorgang / Verwendungszweck Betrag (EUR)",
+                "Übertrag von Blatt 1 -744,80",
+                "27.11.2026 27.11.2026 LOHN / GEHALT 3.120,45 +",
+                "Beispiel GmbH",
+                "30.11.2026 30.11.2026 Neuer Kontostand am 30.11.2026 2.375,65 +",
+                "Alter Kontostand (31.10.2026): 145,20 EUR Summe Gutschriften (Haben): + 3.120,45 EUR",
+                "Neuer Kontostand (30.11.2026): 2.375,65 EUR Summe Belastungen (Soll): -890,00 EUR",
+            ),
+        ]
+        self.assertEqual(detect_bank(letterhead_text(pages)), "sparkasse")
+        parsed = parse_pages("sparkasse", pages)
+        rows = [(t["Date"], t["Amount"]) for t in parsed.transactions]
+        self.assertEqual(rows, [("02.11.2026", -890.0), ("27.11.2026", 3120.45)])
+        self.assertEqual(
+            parsed.transactions[0]["Description"], "DAUERAUFTRAG Vermieter Beispiel Miete November"
+        )
+        self.assertEqual((parsed.opening_balance, parsed.closing_balance), (145.20, 2375.65))
+
+
 class TestStatementPeriodOtherBanks(unittest.TestCase):
     def test_ing_month_name_header(self):
         self.assertEqual(
