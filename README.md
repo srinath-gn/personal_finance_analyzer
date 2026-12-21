@@ -63,7 +63,7 @@ cd personal_finance_analyzer
 
 ## Supported banks
 
-The bank is recognised automatically from the statement's letterhead and footer (bank name or BIC), and the matching layout parser is used.
+The bank is recognised automatically from the statement's letterhead (bank name or BIC), and the matching layout parser is used. The page footer is only used when the letterhead names no bank, and there only a BIC or the bank's legal name counts, so a transaction that mentions another bank cannot change the result.
 
 | Bank | Layout | Tested with |
 |---|---|---|
@@ -299,6 +299,8 @@ If `git switch` says your local changes would be overwritten, you edited a track
 
 | Problem | What to do |
 |---|---|
+| `pdfminer.six ... has a known security problem` | Your environment has an old PDF library. Run `python -m pip install -U -r requirements.txt` in the project folder. |
+| A description in the CSV starts with `'` | The text started with `=`, `+`, `-` or `@`, so the `'` keeps Excel from treating it as a formula. |
 | `SETUP PROBLEM: Missing Python package(s)` | Activate the environment (`.\.venv\Scripts\Activate.ps1`) and run `python -m pip install -r requirements.txt`. The message shows which Python is running; it should be inside `.venv`. |
 | `ModuleNotFoundError: No module named 'pytest'` | The tests use Python's built-in `unittest`, so no extra package is needed: run `python -m unittest -v`. |
 | `python` opens the Microsoft Store or is not found | Use `py` instead, or reinstall Python with **Add python.exe to PATH** ticked. |

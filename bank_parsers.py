@@ -146,8 +146,44 @@ def lines_from_page(page, y_tolerance=3):
     ]
 
 
+# A monthly statement is a few pages and well under a megabyte. The limits
+# keep a huge or malformed PDF from hanging a run or filling the memory.
+MAX_PDF_BYTES = 20 * 1024 * 1024
+MAX_PDF_PAGES = 100
+
+
+class PdfLimitError(ValueError):
+    """Raised when a PDF is too large to be a bank statement."""
+
+
+def pdf_limit_problem(filepath, max_bytes=MAX_PDF_BYTES, max_pages=MAX_PDF_PAGES):
+    """Return why a PDF is too large to process, or None when it is fine."""
+    from pathlib import Path
+
+    size = Path(filepath).stat().st_size
+    if size > max_bytes:
+        return (
+            f"The PDF is {size / 1024 / 1024:.1f} MB; statements larger than "
+            f"{max_bytes // 1024 // 1024} MB are not processed."
+        )
+
+    with pdfplumber.open(filepath) as pdf:
+        pages = len(pdf.pages)
+    if pages > max_pages:
+        return (
+            f"The PDF has {pages} pages; statements with more than "
+            f"{max_pages} pages are not processed."
+        )
+
+    return None
+
+
 def read_pdf_lines(filepath):
     """Return a list of pages, each a list of Line objects."""
+    problem = pdf_limit_problem(filepath)
+    if problem:
+        raise PdfLimitError(problem)
+
     with pdfplumber.open(filepath) as pdf:
         return [lines_from_page(page) for page in pdf.pages]
 
@@ -178,14 +214,28 @@ BANK_MARKERS = [
             r"volksbank",
             r"raiffeisenbank",
             r"\bVR[ -]?Bank\b",
-            r"\bBu-Tag\b.*\bWert\b",
+            # Bounded, so long crafted text cannot make the search slow.
+            r"\bBu-Tag\b.{0,200}?\bWert\b",
         ],
     ),
     ("deutsche_bank", [r"\bDEUTDE", r"deutsche bank", r"\bpostbank\b"]),
 ]
 
+# Markers trusted in the page footer. The footer area can still hold the
+# last transactions of the page, where payees and references often name
+# other banks ('Ueberweisung an DKB Visa'), so only BICs and legal names
+# that are unlikely in a payment reference count there.
+FOOTER_MARKERS = [
+    ("dkb", [r"\bBYLADEM1001\b", r"deutsche kreditbank ag"]),
+    ("ing", [r"\bINGDDEFF", r"ING-DiBa AG"]),
+    ("commerzbank", [r"\bCOBADE", r"commerzbank ag"]),
+    ("sparkasse", [r"sparkassen-finanzgruppe"]),
+    ("volksbank", [r"\bGENODE"]),
+    ("deutsche_bank", [r"\bDEUTDE", r"deutsche bank ag", r"postbank ag"]),
+]
 
-def detect_bank(text):
+
+def detect_bank(text, markers=None):
     """
     Return the bank family key for a statement's text, or None.
 
@@ -196,7 +246,7 @@ def detect_bank(text):
 
     flat = normalize(text)
 
-    for bank, patterns in BANK_MARKERS:
+    for bank, patterns in markers or BANK_MARKERS:
         for pattern in patterns:
             if re.search(pattern, flat, flags=re.IGNORECASE):
                 return bank
@@ -756,16 +806,16 @@ TABLE_START = re.compile(
     flags=re.IGNORECASE,
 )
 
+TRANSACTION_LIKE = re.compile(rf"^\d{{2}}\.\d{{2}}\.|{AMOUNT_CORE}")
 
-def letterhead_text(pages, footer_lines=8):
+
+def letterhead_parts(pages, footer_lines=8):
     """
-    The first page's letterhead and footer, without the transactions.
-
-    Payee names in transactions can mention other banks, so detection only
-    looks at the lines above the transaction table and at the page footer.
+    The first page's letterhead (lines above the transaction table) and
+    footer (its last lines, without lines that look like transactions).
     """
     if not pages:
-        return ""
+        return "", ""
 
     first = pages[0]
     header = []
@@ -775,5 +825,27 @@ def letterhead_text(pages, footer_lines=8):
             break
         header.append(line.text)
 
-    footer = [line.text for line in first[-footer_lines:]]
-    return "\n".join(header + footer)
+    footer = [
+        line.text
+        for line in first[len(header):][-footer_lines:]
+        if not TRANSACTION_LIKE.search(normalize(line.text))
+    ]
+    return "\n".join(header), "\n".join(footer)
+
+
+def letterhead_text(pages, footer_lines=8):
+    """The first page's letterhead and footer, without the transactions."""
+    header, footer = letterhead_parts(pages, footer_lines)
+    return "\n".join(part for part in (header, footer) if part)
+
+
+def detect_statement_bank(pages):
+    """
+    The bank family of a statement, or None.
+
+    Payee names and references in transactions can mention other banks, so
+    the letterhead above the transaction table decides. Only when it names
+    no bank is the page footer used, and there only BICs and legal names.
+    """
+    header, footer = letterhead_parts(pages)
+    return detect_bank(header) or detect_bank(footer, FOOTER_MARKERS)

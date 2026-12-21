@@ -795,7 +795,7 @@ class GermanBankParser:
 
     def extract_data(self):
         pages = bank_parsers.read_pdf_lines(self.filepath)
-        detected = bank_parsers.detect_bank(bank_parsers.letterhead_text(pages))
+        detected = bank_parsers.detect_statement_bank(pages)
         self.bank = detected or "deutsche_bank"
 
         if detected is None:
@@ -830,10 +830,14 @@ class GermanBankParser:
             df, self.opening_balance, self.closing_balance
         )
 
+        # The message holds the account balances. It is shown on screen
+        # only; the log keeps the outcome, like the rest of the normal log.
         if self.balance_status == "mismatch":
-            logging.warning("Balance check: %s", self.balance_message)
+            logging.warning(
+                "Balance check: transactions do not match the statement balances."
+            )
         else:
-            logging.info("Balance check: %s", self.balance_message)
+            logging.info("Balance check: %s", self.balance_status)
 
         return df
 
@@ -985,6 +989,44 @@ class GermanBankParser:
         self.df = pd.DataFrame(final_data)
         print(f"Extracted {len(self.df)} transactions.")
         return self.df
+
+# Spreadsheet programs run a cell that starts with one of these as a formula.
+FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def spreadsheet_safe(df):
+    """
+    Return a copy of df that is safe to open in Excel or LibreOffice.
+
+    Transaction text comes from other people (payee names, references), so
+    a payee named '=HYPERLINK(...)' must not become a live formula in the
+    CSV reports. Text cells that start with a formula character get a
+    leading apostrophe, which spreadsheets show as plain text. Numbers are
+    left unchanged. read_report_text() removes the apostrophe again.
+    """
+    safe = df.copy()
+
+    for column in safe.columns:
+        if not pd.api.types.is_numeric_dtype(safe[column]):
+            safe[column] = safe[column].map(
+                lambda value: "'" + value
+                if isinstance(value, str) and value.startswith(FORMULA_PREFIXES)
+                else value
+            )
+
+    return safe
+
+
+def read_report_text(value):
+    """Undo spreadsheet_safe() for one text value read back from a CSV."""
+    if (
+        isinstance(value, str)
+        and value.startswith("'")
+        and value[1:].startswith(FORMULA_PREFIXES)
+    ):
+        return value[1:]
+    return value
+
 
 def percentage_label(pct, minimum_pct=3.0):
     """
@@ -1352,6 +1394,13 @@ def main(argv=None):
         return 0
 
     try:
+        limit_problem = bank_parsers.pdf_limit_problem(pdf_file)
+
+        if limit_problem:
+            print(f"\nERROR: {limit_problem}")
+            move_input_pdf_to_error(pdf_file, ERROR_FOLDER, limit_problem)
+            return 1
+
         output_dir, folder_status = create_output_folder(pdf_file, OUTPUT_ROOT)
 
         if folder_status == "cancelled":
@@ -1418,7 +1467,7 @@ def main(argv=None):
             print(f"Balance check passed: {parser.balance_message}")
 
         raw_csv_path = output_dir / "raw_transactions.csv"
-        df.to_csv(raw_csv_path, index=False, encoding="utf-8-sig")
+        spreadsheet_safe(df).to_csv(raw_csv_path, index=False, encoding="utf-8-sig")
         logging.info("Raw transactions CSV saved: %s", raw_csv_path)
         print(f"Raw transactions saved as:\n{raw_csv_path}")
 
@@ -1426,7 +1475,7 @@ def main(argv=None):
         analyzer.categorize()
 
         final_csv_path = output_dir / "final_report.csv"
-        analyzer.df.to_csv(final_csv_path, index=False, encoding="utf-8-sig")
+        spreadsheet_safe(analyzer.df).to_csv(final_csv_path, index=False, encoding="utf-8-sig")
         logging.info("Final report CSV saved: %s", final_csv_path)
         print(f"Analysis complete. Final report saved as:\n{final_csv_path}")
 

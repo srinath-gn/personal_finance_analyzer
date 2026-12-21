@@ -1164,3 +1164,87 @@ class TestStatementPeriodOtherBanks(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- Security fixes ----------------------------------------------------------
+
+from bank_parsers import (  # noqa: E402
+    PdfLimitError,
+    detect_statement_bank,
+    pdf_limit_problem,
+    read_pdf_lines,
+)
+from finance_analyzer import read_report_text, spreadsheet_safe  # noqa: E402
+from setup_check import outdated_pdfminer_problem  # noqa: E402
+
+
+class TestBankDetectionIgnoresTransactions(unittest.TestCase):
+    def test_bank_named_in_last_transactions_of_page_one(self):
+        # A full first page: its last lines are transactions, not a footer.
+        lines = ["Deutsche Bank", "Kontoauszug vom 01.08.2026 bis 31.08.2026",
+                 "Buchung Valuta Vorgang Soll Haben"]
+        lines += [f"0{day}.08. 0{day}.08. SEPA Lastschrift REWE -10,00" for day in range(1, 8)]
+        lines += ["08.08. 08.08. Überweisung an DKB Visa Ausgleich -500,00",
+                  "Verwendungszweck Kreditkarte DKB ING-DiBa", "Seite 1 von 2"]
+        self.assertEqual(detect_statement_bank([page(*lines)]), "deutsche_bank")
+
+    def test_footer_counts_only_for_bics_and_legal_names(self):
+        table = ["Kontoauszug", "Buchung Valuta Vorgang", "01.08. 01.08. Miete -800,00"]
+        self.assertEqual(
+            detect_statement_bank([page(*table, "Kreditkarte DKB", "BIC COBADEFFXXX")]),
+            "commerzbank",
+        )
+        self.assertIsNone(detect_statement_bank([page(*table, "Kreditkarte DKB")]))
+
+    def test_long_crafted_text_is_checked_quickly(self):
+        import time
+
+        start = time.perf_counter()
+        detect_bank("Bu-Tag " * 20000)
+        self.assertLess(time.perf_counter() - start, 1.0)
+
+
+class TestSpreadsheetSafeReports(unittest.TestCase):
+    def test_formula_text_is_neutralised_and_read_back(self):
+        df = pd.DataFrame({
+            "Date": ["03.08.2026", "04.08.2026"],
+            "Description": ['=HYPERLINK("https://example.invalid","x")', "REWE MARKT"],
+            "Amount": [-45.30, -12.00],
+        })
+        safe = spreadsheet_safe(df)
+        self.assertEqual(safe["Description"][0], "'" + df["Description"][0])
+        self.assertEqual(safe["Description"][1], "REWE MARKT")
+        self.assertEqual(list(safe["Amount"]), [-45.30, -12.00])
+        self.assertEqual(df["Description"][0][0], "=")  # original unchanged
+        self.assertEqual(read_report_text(safe["Description"][0]), df["Description"][0])
+        self.assertEqual(read_report_text("'Apostrophe kept"), "'Apostrophe kept")
+
+    def test_annual_review_reads_neutralised_csv(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "raw_transactions.csv"
+            spreadsheet_safe(pd.DataFrame({
+                "Date": ["03.08.2026"], "Description": ["+Bonus Gutschrift"], "Amount": [5.0],
+            })).to_csv(path, index=False, encoding="utf-8-sig")
+            df = annual_review.read_transactions_csv(path)
+        self.assertEqual(df["Description"][0], "+Bonus Gutschrift")
+
+
+class TestPdfLimits(unittest.TestCase):
+    def test_oversized_file_is_refused_before_parsing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "big.pdf"
+            path.write_bytes(b"%PDF-1.4\n" + b"0" * 2048)
+            problem = pdf_limit_problem(path, max_bytes=1024)
+            self.assertIn("not processed", problem)
+            with mock.patch("bank_parsers.MAX_PDF_BYTES", 1024), \
+                 mock.patch("bank_parsers.pdf_limit_problem",
+                            lambda p: pdf_limit_problem(p, max_bytes=1024)):
+                with self.assertRaises(PdfLimitError):
+                    read_pdf_lines(path)
+
+
+class TestSetupCheckPdfminer(unittest.TestCase):
+    def test_old_pdfminer_is_reported(self):
+        self.assertIsNotNone(outdated_pdfminer_problem("20251107"))
+        self.assertIsNone(outdated_pdfminer_problem("20251230"))
+        self.assertIsNone(outdated_pdfminer_problem("20260107"))
