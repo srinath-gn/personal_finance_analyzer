@@ -325,7 +325,7 @@ def check_engine():
     return problems
 
 
-def check_window(window, problems, timeout=90):
+def check_window(window, problems, timeout=120):
     """Use the page like a person: load the examples and wait for insights."""
     script = "document.querySelector('h1') ? document.querySelector('h1').textContent : ''"
 
@@ -344,7 +344,11 @@ def check_window(window, problems, timeout=90):
         window.evaluate_js(f"document.querySelector('{selector}').click()")
 
     try:
-        if wait_for("Add your bank statements"):
+        # The first start of the system's browser can take longer than the
+        # 20 seconds after which evaluate_js gives up.
+        if not window.events.loaded.wait(timeout):
+            problems.append(f"The page was not loaded within {timeout} seconds")
+        elif wait_for("Add your bank statements"):
             click("[data-key=examples]")
             if wait_for("Statements processed: 10 of 11"):
                 click("[data-key=nav-Insights]")
