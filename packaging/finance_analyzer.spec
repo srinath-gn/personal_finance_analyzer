@@ -37,6 +37,7 @@ if sys.platform == "darwin":
         version=__version__,
         info_plist={
             "NSHighResolutionCapable": True,
+            "LSMinimumSystemVersion": "11.0",
             # The page in the window is served by the app itself.
             "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
         },

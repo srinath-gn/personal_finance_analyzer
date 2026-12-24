@@ -57,7 +57,21 @@ jobs:
           python-version: "3.13"
           cache: pip
       - run: python -m pip install -r requirements-app.txt "pyinstaller>=6.16,<7"
+
+      # pip picks packages for the macOS of the build computer. These ones have
+      # variants for older Macs. pdfplumber asks for a newer pypdfium2, but
+      # uses it only to draw pages as images, which the app never does.
+      - name: Use packages that run on macOS 11
+        if: runner.os == 'macOS'
+        run: |
+          python -m pip download --platform macosx_11_0_x86_64 --only-binary=:all: --no-deps -d wheels \
+            numpy cryptography "pypdfium2==4.30.0"
+          python -m pip install --no-deps --force-reinstall wheels/*.whl
+
       - run: python -m PyInstaller --noconfirm packaging/finance_analyzer.spec
+      - name: Check the oldest macOS the app runs on
+        if: runner.os == 'macOS'
+        run: python packaging/check_macos_version.py "dist/Finance Analyzer.app" 11.0
 
       - name: Check the built app (Windows)
         if: runner.os == 'Windows'
