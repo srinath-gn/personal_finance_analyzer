@@ -3,6 +3,7 @@ Stop the Mac build when a part of the app needs a newer macOS than promised.
 
     python packaging/check_macos_version.py "dist/Finance Analyzer.app" 11.0
 """
+import struct
 import sys
 from pathlib import Path
 
@@ -31,7 +32,7 @@ def main(app, limit):
             continue
         try:
             headers = MachO(str(path)).headers
-        except (ValueError, OSError):
+        except (ValueError, OSError, struct.error):
             continue  # not a program or library
         checked += 1
         for header in headers:
