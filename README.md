@@ -46,7 +46,7 @@ To try it without your own data, select **Use example statements** on the first 
 From version 2.0.0 on, the [releases page](https://github.com/srinath-gn/personal_finance_analyzer/releases) has a ZIP file for Windows and one for Mac. Python is not needed.
 
 - **Windows 10 or 11:** unzip the file and start `Finance Analyzer.exe` in the folder. The app is not signed, so Windows may show a warning the first time. Select **More info**, then **Run anyway**.
-- **Mac:** unzip the file and open `Finance Analyzer`. The app is not signed, so macOS blocks it the first time. Open **System Settings → Privacy & Security** and select **Open Anyway**. On older versions of macOS, right-click the app and select **Open** instead.
+- **Mac with macOS 11 or later:** unzip the file and open `Finance Analyzer`. The app is not signed, so macOS blocks it the first time. Open **System Settings → Privacy & Security** and select **Open Anyway**. On older versions of macOS, right-click the app and select **Open** instead.
 
 Signing needs a paid certificate. If you prefer not to run an unsigned program, start the app from the source code instead.
 
