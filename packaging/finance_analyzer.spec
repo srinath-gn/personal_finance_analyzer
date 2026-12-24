@@ -29,6 +29,21 @@ archive = PYZ(analysis.pure)
 program = EXE(archive, analysis.scripts, exclude_binaries=True, name=NAME, console=False)
 folder = COLLECT(program, analysis.binaries, analysis.datas, name=NAME)
 
+if sys.platform == "win32":
+    # Windows marks the files of a downloaded ZIP as coming from the internet,
+    # and .NET refuses to load marked libraries. This file, which .NET reads
+    # next to the program, allows the ones that come with the app.
+    (Path(DISTPATH) / NAME / f"{NAME}.exe.config").write_text(
+        """<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <runtime>
+    <loadFromRemoteSources enabled="true"/>
+  </runtime>
+</configuration>
+""",
+        encoding="utf-8",
+    )
+
 if sys.platform == "darwin":
     BUNDLE(
         folder,

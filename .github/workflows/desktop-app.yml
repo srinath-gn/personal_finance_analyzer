@@ -84,7 +84,7 @@ jobs:
           }
           foreach ($check in "--check", "--check-window") {
             $app = Start-Process "dist/Finance Analyzer/Finance Analyzer.exe" -ArgumentList $check, "--check-report", "report.txt" -PassThru
-            if (-not $app.WaitForExit(300000)) { $app.Kill(); throw "$check did not finish" }
+            if (-not $app.WaitForExit(120000)) { $app.Kill(); throw "$check did not finish" }
             if (Test-Path report.txt) { Get-Content report.txt }
             if ($app.ExitCode -ne 0) { throw "$check failed with $($app.ExitCode)" }
             Remove-Item report.txt
