@@ -1,5 +1,5 @@
 """
-Personal Finance Analyzer (v1.1.1)
+Personal Finance Analyzer: monthly report on the command line
 
 Local workflow for German bank-statement PDFs:
 Inbox -> validate -> MMM YYYY report folder -> Archive (success) / Error (failure).
@@ -16,8 +16,6 @@ import sys
 
 import pdfplumber
 import pandas as pd
-from matplotlib.figure import Figure
-from matplotlib.patches import Rectangle
 import re
 import shutil
 from pathlib import Path
@@ -1189,6 +1187,8 @@ def draw_income_summary_card(ax, income_sums):
         transform=ax.transAxes,
     )
 
+    from matplotlib.patches import Rectangle
+
     card = Rectangle(
         (0.08, 0.08),
         0.84,
@@ -1237,6 +1237,9 @@ class FinanceAnalyzer:
         if self.df.empty:
             print("No data to plot.")
             return
+
+        # Imported here, so the desktop app starts without matplotlib.
+        from matplotlib.figure import Figure
 
         # Figure without pyplot: no GUI toolkit (Tcl/Tk) is needed to draw.
         fig = Figure(figsize=(27, 8), constrained_layout=True)

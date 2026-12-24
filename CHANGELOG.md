@@ -4,6 +4,27 @@ Notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-24
+
+The first version with a desktop app. The command line tools work as before.
+
+### Added
+- Desktop app (`python app.py`, or a download for Windows and Mac): add statement PDFs by drag and drop or from a folder, check them against their closing balance, and see savings, fixed costs, flexible spending and categories for a month, 3, 6 or 9 months, or a year.
+- Assign a payee to a category in the app. The choice applies to all months and to the command line reports. Categories can be created, renamed, changed in type and deleted, and the last change can be undone.
+- Missing months, unreadable PDFs, balance differences and payees without a category are listed with a button that leads to the next step.
+- Three colour schemes: Brand, Navy and Graphite.
+- Example statements with made-up data, to try the app without your own PDFs.
+- `private_categories.json` can hold your own `categories` and `payees`. Existing files work unchanged.
+- Windows and Mac builds and the tests run on GitHub for each pull request (`.github/workflows/desktop-app.yml`).
+
+### Changed
+- matplotlib is loaded only when a chart is drawn.
+- `setup_check.py` also says whether the desktop app is installed.
+
+### Security
+- The app loads nothing from the internet and sends nothing. The payments it has read are stored unencrypted in the user's own data folder; PDFs are neither copied nor changed.
+- Backups of `private_categories.json` are excluded from Git.
+
 ## [1.3.0] - 2026-12-21
 
 ### Added
