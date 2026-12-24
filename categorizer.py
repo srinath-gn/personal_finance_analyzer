@@ -6,10 +6,14 @@ Rules come from two JSON files:
 - private_categories.json       : optional personal merchants (never committed)
 
 Decision order for each transaction:
-1. Private rules (plain "contains" match), in file order
-2. Public categories (keyword must start a word), top to bottom
-3. Payment provider only (PayPal, SumUp, ...)  -> Other
-4. Nothing matched                              -> Other
+1. Payees assigned in the desktop app (whole words), most specific first
+2. Private rules (plain "contains" match), in file order
+3. Public categories (keyword must start a word), top to bottom
+4. Payment provider only (PayPal, SumUp, ...)  -> Other
+5. Nothing matched                              -> Other
+
+The private file can also add categories and change public ones, see
+RuleSet._private_categories.
 
 A rule only applies if the amount has the right sign:
 income = positive, expense = negative, any = either.
@@ -18,7 +22,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 DIRECTIONS = {"income", "expense", "any"}
@@ -80,6 +84,11 @@ def _word_start_pattern(keyword: str) -> re.Pattern:
     # Must not follow a letter: 'ard' matches 'ARD ZDF' but not 'Mastercard'.
     # Digits are allowed before it, so '729EDEKA...' still matches 'edeka'.
     return re.compile(r"(?<![a-zäöüß])" + re.escape(keyword))
+
+
+def _whole_word_pattern(phrase: str) -> re.Pattern:
+    # 'm huber' matches 'zahlung m huber miete' but not 'tim huber'.
+    return re.compile(r"(?<![a-z0-9äöüß])" + re.escape(phrase) + r"(?![a-z0-9äöüß])")
 
 
 def _contains_pattern(keyword: str) -> re.Pattern:
@@ -191,7 +200,13 @@ class RuleSet:
                          _word_start_pattern(keyword))
                 )
 
-        private_rules = cls._private_rules(private, categories) if private else []
+        private_rules = []
+        if private:
+            categories, public_rules, former_names = cls._private_categories(
+                private, categories, public_rules
+            )
+            private_rules = cls._payee_rules(private, categories, former_names)
+            private_rules += cls._private_rules(private, categories, former_names)
 
         wrappers = _keywords(public.get("payment_wrappers", []), "Public rules, payment_wrappers")
         markers = _keywords(public.get("fixed_markers", []), "Public rules, fixed_markers")
@@ -204,7 +219,111 @@ class RuleSet:
         )
 
     @staticmethod
-    def _private_rules(private: dict, categories: dict[str, Category]) -> list[Rule]:
+    def _private_categories(private: dict, categories: dict[str, Category], public_rules: list[Rule]):
+        """
+        Apply the optional 'categories' list of the private file.
+
+        Each entry is an object with a 'name' and optionally 'direction',
+        'fixed' and 'neutral'. A new name adds a category. The name of a
+        public category changes that category, and 'replaces' renames one:
+
+            {"name": "Pets", "fixed": false}
+            {"name": "Eating out", "replaces": "Dining"}
+
+        Returns (categories, public rules, {former name: current name}).
+        """
+        entries = private.get("categories", [])
+        if not isinstance(entries, list):
+            raise RuleConfigError("Private rules: 'categories' must be a list")
+
+        changed: dict[str, Category] = {}
+        added: dict[str, Category] = {}
+        for index, entry in enumerate(entries, start=1):
+            where = f"Private rules, category #{index}"
+            if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+                raise RuleConfigError(f"{where}: must be an object with a 'name'")
+            name = entry["name"].strip()
+            if not name:
+                raise RuleConfigError(f"{where}: empty name")
+            if name == OTHER:
+                raise RuleConfigError(f"{where}: 'Other' is reserved for unmatched items")
+
+            former = entry.get("replaces", name if name in categories else None)
+            if former is not None and former not in categories:
+                raise RuleConfigError(f"{where}: 'replaces' names an unknown category '{former}'")
+            if former in changed:
+                raise RuleConfigError(f"{where}: category '{former}' is changed twice")
+
+            base = categories.get(former) or Category(name, "expense", False, False)
+            direction = entry.get("direction", base.direction)
+            fixed = entry.get("fixed", base.fixed)
+            neutral = entry.get("neutral", base.neutral)
+            if direction not in DIRECTIONS:
+                raise RuleConfigError(
+                    f"{where} ('{name}'): direction must be one of {sorted(DIRECTIONS)}"
+                )
+            if not isinstance(fixed, bool) or not isinstance(neutral, bool):
+                raise RuleConfigError(f"{where} ('{name}'): 'fixed' and 'neutral' must be true or false")
+
+            category = Category(name, direction, fixed, neutral)
+            if former is not None:
+                changed[former] = category
+            elif name in added:
+                raise RuleConfigError(f"{where}: category name '{name}' used twice")
+            else:
+                added[name] = category
+
+        result: dict[str, Category] = {}
+        for category in [changed.get(n, c) for n, c in categories.items()] + list(added.values()):
+            if category.name in result:
+                raise RuleConfigError(f"Private rules: category name '{category.name}' used twice")
+            result[category.name] = category
+
+        rules = [
+            replace(rule, category=changed.get(rule.category.name, rule.category))
+            for rule in public_rules
+        ]
+        former_names = {old: new.name for old, new in changed.items() if old not in result}
+        return result, rules, former_names
+
+    @staticmethod
+    def _payee_rules(private: dict, categories: dict[str, Category], former_names: dict) -> list[Rule]:
+        """
+        Rules from the optional 'payees' list, which the desktop app writes:
+
+            {"name": "Hofladen Meier", "match": "hofladen meier",
+             "category": "Groceries", "direction": "expense"}
+
+        'match' must appear in the description as whole words, ignoring
+        punctuation. Longer matches are tried first.
+        """
+        entries = private.get("payees", [])
+        if not isinstance(entries, list):
+            raise RuleConfigError("Private rules: 'payees' must be a list")
+
+        rules = []
+        for index, entry in enumerate(entries, start=1):
+            where = f"Private rules, payee #{index}"
+            if not isinstance(entry, dict):
+                raise RuleConfigError(f"{where}: must be an object")
+            phrase = loosen(normalize(entry.get("match")))
+            if not phrase:
+                raise RuleConfigError(f"{where}: 'match' is missing or empty")
+            name = former_names.get(entry.get("category"), entry.get("category"))
+            if name not in categories:
+                raise RuleConfigError(f"{where} ('{phrase}'): unknown category '{name}'")
+            direction = entry.get("direction", "any")
+            if direction not in DIRECTIONS:
+                raise RuleConfigError(
+                    f"{where} ('{phrase}'): direction must be one of {sorted(DIRECTIONS)}"
+                )
+            pattern = _whole_word_pattern(phrase)
+            rules.append(Rule(categories[name], direction, phrase, "private", pattern, pattern))
+
+        return sorted(rules, key=lambda rule: -len(rule.keyword))
+
+    @staticmethod
+    def _private_rules(private: dict, categories: dict[str, Category], former_names: dict) -> list[Rule]:
         entries = private.get("merchants", [])
         if not isinstance(entries, list):
             raise RuleConfigError("Private rules: 'merchants' must be a list")
@@ -218,10 +337,12 @@ class RuleSet:
                 )
 
             name, direction, keywords = entry
+            name = former_names.get(name, name)
             if name not in categories:
                 raise RuleConfigError(
                     f"{where}: unknown category '{name}'. "
-                    f"Use a name from the public rules file."
+                    f"Use a name from the public rules file, or add it to "
+                    f"'categories' in the private file."
                 )
             if direction not in DIRECTIONS:
                 raise RuleConfigError(

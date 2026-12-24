@@ -1,17 +1,23 @@
 # German Personal Finance Analyzer
 
-Turn German bank-statement PDFs into monthly financial reports on your own computer. The tool extracts and categorizes transactions, creates CSV reports and charts, and keeps processing local.
+Turn German bank-statement PDFs into insights about your income, spending and savings, on your own computer. Nothing is uploaded.
 
-Categories are configurable through public JSON rules and optional private merchant rules—no Python changes are needed to customize them.
+There are two ways to use it:
+
+- **[The desktop app](#desktop-app):** drag statement PDFs into a window and look at the results. No command line is needed.
+- **[The command line tools](#quick-start-for-the-command-line):** create CSV files, charts and a year-end review in folders.
+
+Both read the same banks and use the same category rules.
 
 > [!WARNING]
-> Bank statements, generated reports, logs, `config.py`, and `rules/private_categories.json` can contain personal data. Keep them excluded through `.gitignore` and never commit them.
+> Bank statements, generated reports, logs, `config.py`, and `private_categories.json` can contain personal data. Keep them excluded through `.gitignore` and never commit them.
 >
 > Adding a file to `.gitignore` does not remove it from existing Git history or stop tracking a file that was already committed.
 
 ## Contents
 
-- [Quick start](#quick-start)
+- [Desktop app](#desktop-app)
+- [Quick start for the command line](#quick-start-for-the-command-line)
 - [Installation, step by step](#installation-step-by-step)
 - [Monthly report](#monthly-report)
 - [Year-end review](#year-end-review)
@@ -19,13 +25,68 @@ Categories are configurable through public JSON rules and optional private merch
 - [Troubleshooting](#troubleshooting)
 - [Customising categories](#customising-categories)
 
-## Example report
+## Desktop app
+
+![The desktop app with example data: savings in 2026, one tile per month and three points that need attention](docs/desktop_app.png)
+
+*Example data that comes with the app. All names and amounts are made up.*
+
+### What it does
+
+- **Add statements:** drag PDFs or a whole folder into the window, in any order and from any [supported bank](#supported-banks).
+- **Check the result:** each statement is compared with its own closing balance. Unreadable files, differences and missing months are listed.
+- **See insights:** savings, fixed costs, flexible spending and categories for a month, 3, 6 or 9 months, or a year.
+- **Assign categories:** choose a category for a payee once, and it applies to all past and future months. Create, rename and delete categories. The last change can be undone.
+- **Choose the colours:** Brand, Navy or Graphite.
+
+To try it without your own data, select **Use example statements** on the first page.
+
+### Install a download
+
+From version 2.0.0 on, the [releases page](https://github.com/srinath-gn/personal_finance_analyzer/releases) has a ZIP file for Windows and one for Mac. Python is not needed.
+
+- **Windows 10 or 11:** unzip the file and start `Finance Analyzer.exe` in the folder. The app is not signed, so Windows may show a warning the first time. Select **More info**, then **Run anyway**.
+- **Mac:** unzip the file and open `Finance Analyzer`. The app is not signed, so macOS blocks it the first time. Open **System Settings → Privacy & Security** and select **Open Anyway**. On older versions of macOS, right-click the app and select **Open** instead.
+
+Signing needs a paid certificate. If you prefer not to run an unsigned program, start the app from the source code instead.
+
+### Start it from the source code
+
+Follow [Installation, step by step](#installation-step-by-step) up to step 3, then run these from the project folder with the environment active:
+
+```powershell
+python -m pip install -r requirements-app.txt
+python app.py
+```
+
+This also works on Linux.
+
+### Where your data is stored
+
+The app keeps the payments it has read, not the PDFs. Your PDFs are neither copied nor changed. The data is **not encrypted**, so anyone who can use your account on the computer can read it.
+
+| System | Folder |
+|---|---|
+| Windows | `%LOCALAPPDATA%\Finance Analyzer` |
+| Mac | `~/Library/Application Support/Finance Analyzer` |
+| Linux | `~/.local/share/Finance Analyzer` |
+
+**Preferences** in the app shows the folder and has a button that deletes all statements.
+
+Categories you assign are saved in `private_categories.json`. The app started from the source code uses the same file as the command line tools (`rules/private_categories.json`). The downloaded app uses the data folder above: to keep the rules you already have, copy your file there. Before each change, the app saves the previous version as `private_categories.backup.json`.
+
+### Limits of this version
+
+- One bank account. When two statements cover the same days, for example from two accounts, only one of them is used, and the app says which.
+- No export. Use the command line tools for CSV files and charts.
+
+## Example report from the command line
 
 ![Example monthly report: income, spending by category, and fixed vs. one-time costs](docs/example_financial_report.png)
 
 *Generated by this tool's own categorization and chart code from 25 made-up transactions. It contains no real financial data.*
 
-## Quick start
+## Quick start for the command line
 
 New to Python or the command line? Skip this section and follow [Installation, step by step](#installation-step-by-step) instead.
 
@@ -433,7 +494,9 @@ The category name must be one of these, spelled exactly as shown:
 
 `rules/private_categories.json` stays on your computer: Git ignores it, so it is never uploaded.
 
-The rest of this section explains the rule files in detail. You only need it to add a new category or understand why a rule matched.
+**Easier:** the [desktop app](#desktop-app) does the same with a few clicks, and can create and rename categories.
+
+The rest of this section explains the rule files in detail. You only need it to add a new category by hand or understand why a rule matched.
 
 <details>
 <summary>Rule files in detail: format, matching order, direction, payment providers and validation</summary>
@@ -526,7 +589,24 @@ Each entry is:
 [category name, direction, [keywords]]
 ```
 
-The category name must exactly match a category defined in the public rules file. To introduce a new category, define it in the public file first.
+The category name must exactly match a category in the public rules file or in your own `categories` list.
+
+### Your own categories and payees
+
+The private file can also hold these two optional lists. The desktop app writes them, and you can edit them by hand:
+
+```json
+"categories": [
+  { "name": "Pets", "direction": "expense", "fixed": false },
+  { "name": "Eating out", "replaces": "Dining" }
+],
+"payees": [
+  { "name": "Tierarzt Voss", "match": "tierarzt voss", "category": "Pets", "direction": "expense" }
+]
+```
+
+- `categories` adds a category, or changes a public one with the same name. `replaces` renames a public category.
+- `payees` assigns one payee. `match` must appear in the description as whole words; punctuation is ignored.
 
 Use specific merchant phrases rather than broad fragments, payment references, account numbers, or generic payment-provider names.
 
@@ -534,10 +614,11 @@ Use specific merchant phrases rather than broad fragments, payment references, a
 
 The first matching rule with an applicable direction wins:
 
-1. Private rules, in file order.
-2. Public category keywords, in category and keyword order.
-3. Payment-wrapper detection, returning `Other` with `Matched_By = payment_wrapper`.
-4. Generic fallback, returning `Other` with `Matched_By = fallback`.
+1. Payees from the private file, longest `match` first.
+2. Private merchant rules, in file order.
+3. Public category keywords, in category and keyword order.
+4. Payment-wrapper detection, returning `Other` with `Matched_By = payment_wrapper`.
+5. Generic fallback, returning `Other` with `Matched_By = fallback`.
 
 Matching is case-insensitive and normalizes whitespace.
 
@@ -576,9 +657,9 @@ Rules are validated before statement processing. Checks include:
 
 - Required category fields and their types.
 - Valid direction values.
-- Unique category names.
+- Unique category names, including your own.
 - Duplicate public keywords with the same direction.
-- Private rules referring to known public categories.
+- Private rules referring to known categories.
 - Conflicting public-category and private-rule directions.
 
 `Other` is reserved for unmatched transactions and should not be added as a public category.
@@ -627,13 +708,24 @@ To validate the category rules, including your optional private rules, run `pyth
 
 ```text
 personal_finance_analyzer/
+├── app.py                     # desktop app: window and self-check
+├── app_ui/                    # its page, styles and fonts
+├── workspace.py               # statements, categories and undo
+├── statement_store.py         # statements stored for the app
+├── insights.py                # figures of each period
+├── payees.py                  # payee names from descriptions
+├── example_statements.py      # made-up statement PDFs
+├── packaging/                 # builds the Windows and Mac app
 ├── finance_analyzer.py
 ├── categorizer.py
 ├── annual_review.py
 ├── setup_check.py
+├── version.py
 ├── test_finance_analyzer.py
+├── test_desktop_app.py
 ├── config_example.py
 ├── requirements.txt
+├── requirements-app.txt
 ├── README.md
 ├── CHANGELOG.md
 ├── LICENSE

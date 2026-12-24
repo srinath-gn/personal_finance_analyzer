@@ -9,8 +9,9 @@ venv/
 *$py.class
 
 # Private local configuration (personal paths)
-rules/private_categories.json
-private_categories.json
+rules/private_categories*.json
+private_categories*.json
+!rules/private_categories.example.json
 config.py
 .env
 
@@ -48,3 +49,7 @@ desktop.ini
 .DS_Store
 .vscode/
 .idea/
+
+# Built desktop app
+build/
+dist/

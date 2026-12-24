@@ -9,6 +9,7 @@ Run it on its own to check an installation:
     python setup_check.py
 """
 import importlib
+import importlib.util
 import sys
 
 MIN_PYTHON = (3, 10)
@@ -90,6 +91,8 @@ def outdated_pdfminer_problem(installed=None):
 
 def require_setup():
     """Exit with a clear message if Python or a required package is missing."""
+    if getattr(sys, "frozen", False):
+        return  # The packaged app brings its own Python and packages.
     problems = find_problems()
     if problems:
         print("\nSETUP PROBLEM:\n" + "\n\n".join(problems), file=sys.stderr)
@@ -122,6 +125,11 @@ def main():
         f"  Category rules OK: {len(rules.category_names)} categories, "
         f"{len(rules.rules)} keyword rules"
     )
+    if importlib.util.find_spec("webview") is None:
+        print("  Desktop app: not installed (python -m pip install -r requirements-app.txt)")
+    else:
+        print("  Desktop app: ready (python app.py)")
+
     print("\nReady. Put one statement PDF in inbox/ and run: python finance_analyzer.py")
     return 0
 

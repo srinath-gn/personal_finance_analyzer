@@ -1,0 +1,4 @@
+# Desktop app (app.py), in addition to the command line tools
+-r requirements.txt
+pywebview>=6.2,<7.0; sys_platform != "linux"
+pywebview[qt6]>=6.2,<7.0; sys_platform == "linux"

@@ -1,0 +1,106 @@
+name: Desktop app
+
+# Tests every pull request and builds the app for Windows and Mac. The builds
+# are attached to the run for testing. Publishing a release attaches them to
+# the release; nothing is published otherwise.
+on:
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.10", "3.13"]
+        exclude:
+          - os: macos-latest
+            python: "3.10"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest
+        env:
+          PYTHONUTF8: "1"
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            file: Finance-Analyzer-Windows.zip
+          # Intel builds also run on Macs with Apple chips.
+          - os: macos-15-intel
+            file: Finance-Analyzer-Mac.zip
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: python -m pip install -r requirements-app.txt "pyinstaller>=6.16,<7"
+      - run: python -m PyInstaller --noconfirm packaging/finance_analyzer.spec
+
+      - name: Check the built app (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($check in "--check", "--check-window") {
+            $app = Start-Process "dist/Finance Analyzer/Finance Analyzer.exe" -ArgumentList $check, "--check-report", "report.txt" -PassThru
+            if (-not $app.WaitForExit(180000)) { $app.Kill(); throw "$check did not finish" }
+            if (Test-Path report.txt) { Get-Content report.txt }
+            if ($app.ExitCode -ne 0) { throw "$check failed with $($app.ExitCode)" }
+            Remove-Item report.txt
+          }
+      - name: Check the built app (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          app="dist/Finance Analyzer.app/Contents/MacOS/Finance Analyzer"
+          "$app" --check
+          "$app" --check-window
+
+      - name: Pack (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive "dist/Finance Analyzer" "${{ matrix.file }}"
+      - name: Pack (Mac)
+        if: runner.os == 'macOS'
+        run: ditto -c -k --keepParent "dist/Finance Analyzer.app" "${{ matrix.file }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.file }}
+          path: ${{ matrix.file }}
+          retention-days: 14
+
+  release:
+    if: github.event_name == 'release'
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: gh release upload "$TAG" Finance-Analyzer-*.zip --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}

@@ -25,7 +25,6 @@ from setup_check import require_setup
 
 require_setup()
 
-from matplotlib.figure import Figure
 import pandas as pd
 
 from categorizer import RuleConfigError, RuleSet
@@ -98,6 +97,7 @@ class MonthlyReport:
     data: pd.DataFrame | None = field(default=None, repr=False)  # transactions, once read
     period: tuple | None = None   # (first day, last day) the statement covers
     from_header: bool = False     # period read from the PDF header
+    period_known: bool = False    # period already set by the caller; no PDF is opened for it
 
     @property
     def label(self) -> str:
@@ -518,15 +518,19 @@ def prepare_statement(source, year):
     is taken to cover its own month only; its transactions dated in other
     months can still fill months that no statement covers (see
     select_statements). This keeps a stray early booking from making a
-    monthly statement look like a longer one. Returns False when the
+    monthly statement look like a longer one. The desktop app stores the
+    period with each statement and sets `period_known`. Returns False when the
     statement cannot hold transactions of `year`.
     """
-    header_pdf = source.source
-    if source.kind != KIND_PDF:
-        header_pdf = source.folder / "source_statement.pdf"
-    period = statement_date_range(header_pdf) if header_pdf.exists() else None
-    if period:
-        period = normalize_period(*period)
+    if source.period_known:
+        period = source.period
+    else:
+        header_pdf = source.source
+        if source.kind != KIND_PDF:
+            header_pdf = source.folder / "source_statement.pdf"
+        period = statement_date_range(header_pdf) if header_pdf.exists() else None
+        if period:
+            period = normalize_period(*period)
     year_start, year_end = date(year, 1, 1), date(year, 12, 31)
     if period and (period[1] < year_start or period[0] > year_end):
         return False
@@ -890,6 +894,9 @@ def build_summary_text(year, monthly, category_table, data, skipped, generated_a
 
 
 def draw_annual_chart(year, transactions, monthly, chart_path):
+    # Imported here, so the desktop app starts without matplotlib.
+    from matplotlib.figure import Figure
+
     # A bare Figure draws straight to the PNG without pyplot or a GUI backend,
     # so no window toolkit (Tk on Windows) is needed or opened.
     fig = Figure(figsize=(27, 8), layout="constrained")
