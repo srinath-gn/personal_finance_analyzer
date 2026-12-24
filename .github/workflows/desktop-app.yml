@@ -77,6 +77,11 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          # Windows marks every file of a downloaded ZIP as coming from the
+          # internet, and .NET treats marked files differently.
+          Get-ChildItem dist -Recurse -File | ForEach-Object {
+            Set-Content -LiteralPath $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]", "ZoneId=3"
+          }
           foreach ($check in "--check", "--check-window") {
             $app = Start-Process "dist/Finance Analyzer/Finance Analyzer.exe" -ArgumentList $check, "--check-report", "report.txt" -PassThru
             if (-not $app.WaitForExit(300000)) { $app.Kill(); throw "$check did not finish" }
