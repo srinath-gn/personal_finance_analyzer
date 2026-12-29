@@ -11,7 +11,9 @@ The first version with a desktop app. The command line tools work as before.
 ### Added
 - Desktop app (`python app.py`, or a download for Windows and Mac): add statement PDFs by drag and drop or from a folder, check them against their closing balance, and see savings, fixed costs, flexible spending and categories for a month, 3, 6 or 9 months, or a year.
 - Assign a payee to a category in the app. The choice applies to all months and to the command line reports. Categories can be created, renamed, changed in type and deleted, and the last change can be undone. A wrong category can be changed or removed at any time, from the list of payees or from the list of categories.
-- Payees are named after the merchant. A payment provider (Klarna, SumUp, Zettle, PayPal) or a city is no longer shown as the payee. When a statement prints no merchant, each payment is listed on its own.
+- The single payments of a payee are listed before a category is chosen, and a selected category is marked at once.
+- A PDF whose text cannot be read is tried again with a second PDF library (PDFium). For a PDF that still fails, the app can show a description of its layout with all names and numbers replaced.
+- Payees are named after the merchant. A payment provider (Klarna, SumUp, Zettle, PayPal, Wise) or a city is no longer shown as the payee. When a statement prints no merchant, each payment is listed on its own.
 - Postbank statements in the layout used until 2023. Other unknown layouts are read only when the payments match the printed balances.
 - Missing months, unreadable PDFs, balance differences and payees without a category are listed with a button that leads to the next step.
 - Three colour schemes: Brand, Navy and Graphite.
@@ -21,6 +23,8 @@ The first version with a desktop app. The command line tools work as before.
 
 ### Changed
 - Deutsche Bank statements until 2021: pages that begin with a `BIC (SWIFT)` line are no longer skipped, and a payment called `Übertrag` no longer ends the table.
+- Withdrawals at a Deutsche Bank cash machine are in `ATM Withdrawal`.
+- Categorizing is about three times as fast.
 - matplotlib is loaded only when a chart is drawn.
 - `setup_check.py` also says whether the desktop app is installed.
 

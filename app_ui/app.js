@@ -10,6 +10,7 @@ const PAGES = ["Statements", "Insights", "Payees", "Preferences"];
 const COLOURS = ["var(--slate)", "var(--accent)", "var(--purple)", "var(--accent-2)", "var(--grey)"];
 const REST_COLOUR = "var(--lavender)";
 const FIRST_PAYEES = 10;
+const FIRST_PAYMENTS = 5;
 const NO_CATEGORY = "No category";
 const TYPES = { fixed: "Fixed cost", flexible: "Flexible spending", neutral: "Not spending", income: "Income" };
 const THEMES = {
@@ -31,6 +32,8 @@ const app = {
   payee: null,      // key of the selected payee
   queue: null,      // keys shown in the list of payees
   after: [],        // keys to go on with after an assignment, in this order
+  saving: null,     // category being saved for the selected payee
+  payments: {},     // the single payments last shown: {of, list, all}
   changed: null,    // key of the payee whose category was changed last
   everyone: false,  // the list shows every payee, not only open ones
   adding: null,     // {name, type} while a category is created
@@ -121,9 +124,9 @@ async function undoLast() {
 async function change(name, ...values) {
   const result = await call(name, ...values);
   if (result.error) return false;
-  app.changed = name === "assign" || name === "unassign" ? values[0] : null;
+  app.changed = name === "unassign" ? values[0] : null;
   await refresh();
-  toast(result.message, true, name === "assign" && app.payee !== app.changed && app.changed);
+  toast(result.message, true);
   return true;
 }
 
@@ -404,7 +407,9 @@ function failedRow(file) {
   return h("li", { class: "statement" },
     h("span", { class: "when" }, "–"),
     h("span", { class: "name anywhere" }, file.name, h("span", { class: "source muted small" }, "Not read")),
-    h("span", { class: "state long warn" }, icon("none"), file.label));
+    h("span", { class: "state long warn" }, icon("none"), file.label),
+    file.details && button("Report this", "link", () => openPanel({ kind: "report", file }), `report-${file.name}`, { "aria-label": `Report ${file.name}` }),
+    file.text && h("span", { class: "why muted small" }, file.text));
 }
 
 // --- Insights
@@ -573,9 +578,19 @@ function assignForm(payee, shown) {
   const fitting = categories.filter((category) => category.name !== ownAccount &&
     (category.direction === "any" || category.direction === payee.direction));
   const assign = async (category, type) => {
+    if (app.saving) return;
+    // Show the choice at once; saving it takes a moment.
+    const draft = app.adding;
+    Object.assign(app, { saving: category, adding: null });
+    toast("");
+    draw();
+    const result = await call("assign", payee.key, category, type);
+    app.saving = null;
+    if (result.error) { app.adding = draft; return draw(); }
     const place = shown.indexOf(payee.key);
-    Object.assign(app, { payee: null, adding: null, after: [...shown.slice(place + 1), ...shown.slice(0, place)] });
-    if (!(await change("assign", payee.key, category, type))) { app.payee = payee.key; draw(); }
+    Object.assign(app, { payee: null, changed: payee.key, after: [...shown.slice(place + 1), ...shown.slice(0, place)] });
+    await refresh();
+    toast(result.message, true, app.payee !== payee.key && payee.key);
     const selected = root.querySelector(".queue-item[aria-pressed=true]");
     if (selected) selected.scrollIntoView({ block: "nearest" });
   };
@@ -583,19 +598,41 @@ function assignForm(payee, shown) {
     h("h2", {}, `${payee.open ? "Assign a category" : "Change the category"}: ${payee.name}`),
     h("div", { class: "facts" },
       h("p", {}, `${plural(payee.count, "payment")}, ${payee.amount} in total.`),
-      h("p", { class: "muted small" }, `On the statement: ${payee.example}`),
       !payee.open && h("div", { class: "row" }, h("p", {}, "Current category: ", h("strong", {}, payee.category)),
         payee.assigned && button("Remove this category", "link", () => change("unassign", payee.key), "unassign")),
-      payee.broad && h("p", {}, `${payee.name} is not a shop, so this category covers payments to different shops. Remove it to see each shop.`),
-      payee.unclear && h("p", {}, "Your bank did not print the shop for this payment. The category applies to this payment only.")),
+      payee.broad && h("div", {}, h("p", {}, `This category comes from your earlier choice for all “${payee.broad}” payments. You can choose another one for this payee, or remove the earlier choice.`),
+        button(`Remove the choice for all “${payee.broad}” payments`, "link", () => change("unassign", payee.key), "unassign")),
+      payee.unclear && h("p", {}, "The statement does not say who received this money. The category applies only to payments with this reference.")),
+    paymentList(payee),
+    h("p", { class: "saving", role: "status" }, app.saving && `Saving “${app.saving}” for ${payee.name} …`),
     app.adding && categoryForm("Create and assign", (name, type) => assign(name, type), payee.direction),
     h("div", { class: "chips" },
-      fitting.map((category) => button(category.name, "button", () => assign(category.name), `chip-${category.name}`, pressed(category.name === payee.category))),
+      fitting.map((category) => button(category.name, "button", () => assign(category.name), `chip-${category.name}`,
+        { ...pressed(category.name === (app.saving || payee.category)), "aria-disabled": app.saving ? "true" : null })),
       !app.adding && button("New category", "button dashed", () => startAdding(payee.direction))),
     categories.some((category) => category.name === ownAccount) && h("div", { style: "margin-top: 14px" },
       button("Own account, not spending", "link", () => assign(ownAccount))),
     !payee.unclear && h("p", { class: "hint" }, `The category applies to all past and future payments ${payee.direction === "income" ? "from" : "to"} ${payee.name}. It is stored in your private categories on this computer.`),
   ];
+}
+
+/* The single payments of a payee. They are loaded when the payee is shown. */
+function paymentList(payee) {
+  const of = `${payee.key} ${payee.count} ${payee.amount}`;
+  if (app.payments.of !== of) {
+    app.payments = { of, list: null, all: false };
+    call("payee_payments", payee.key).then((result) => {
+      if (app.payments.of !== of || !result.payments) return;
+      app.payments.list = result.payments;
+      if (app.page === "Payees") draw();
+    });
+  }
+  const { list, all } = app.payments;
+  if (!list) return h("p", { class: "muted small" }, "Loading the payments …");
+  return h("div", { class: "single" },
+    h("ul", { "aria-label": `Payments: ${payee.name}` }, (all ? list : list.slice(0, FIRST_PAYMENTS)).map((payment) => h("li", { class: "payment" },
+      h("span", { class: "muted" }, payment.date), h("span", { class: "anywhere" }, payment.text), h("span", { class: "amount" }, payment.amount)))),
+    !all && list.length > FIRST_PAYMENTS && button(`Show all ${list.length} payments`, "link", () => { app.payments.all = true; draw(); }, "all-payments"));
 }
 
 function startAdding(direction) {
@@ -719,7 +756,7 @@ function closePanel() {
 }
 
 function panel() {
-  const [title, content] = { add: addPanel, statement: statementPanel, delete: deletePanel }[app.panel.kind]();
+  const [title, content] = { add: addPanel, statement: statementPanel, report: reportPanel, delete: deletePanel }[app.panel.kind]();
   return h("div", { class: "shade", onclick: (event) => { if (event.target === event.currentTarget) closePanel(); } },
     h("div", { class: "panel", role: "dialog", "aria-modal": "true", "aria-label": title },
       h("div", { class: "row between", style: "flex-wrap: nowrap" }, h("h2", {}, title), button("Close", "link", closePanel, "panel-close")), content));
@@ -756,6 +793,27 @@ function statementPanel() {
     h("h3", {}, plural(detail.payments.length, "payment")),
     h("ul", {}, detail.payments.map((payment) => h("li", { class: "payment" },
       h("span", { class: "muted" }, payment.date), h("span", { class: "anywhere" }, payment.text), h("span", { class: "amount" }, payment.amount)))),
+  ]];
+}
+
+/* What the app saw in a PDF it could not read, for the user to pass on. */
+function reportPanel() {
+  const { file } = app.panel;
+  const text = h("textarea", { readonly: true, rows: 16, "aria-label": "Description of the PDF" });
+  text.value = file.details;
+  const copy = async () => {
+    text.select();
+    try {
+      await navigator.clipboard.writeText(file.details);
+    } catch (error) {
+      document.execCommand("copy");
+    }
+    toast("The description has been copied.");
+  };
+  return ["Report an unread PDF", [
+    h("p", {}, "This text describes the layout of the PDF. Every digit is replaced by 0 and every letter by x, except for words of the form itself, such as “Buchung”. Please check it before you share it. The app sends nothing."),
+    text,
+    h("div", { class: "row", style: "margin-top: 18px" }, button("Copy the text", "button primary", copy, "copy-report")),
   ]];
 }
 

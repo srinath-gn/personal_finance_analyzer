@@ -60,8 +60,11 @@ PROVIDERS = {
     "izettle": "Zettle", "ztl": "Zettle", "stripe": "Stripe", "adyen": "Adyen",
     "mollie": "Mollie", "payone": "Payone", "helopay": "HeloPay", "unzer": "Unzer",
     "concardis": "Concardis", "nexi": "Nexi", "gpay": "Google Pay", "sq": "Square",
+    "transferwise": "Wise", "wise": "Wise",
 }
-PROVIDER_COMPANY = {"bank", "ab", "publ", "payments", "payment", "limited", "by", "pay"} | COMPANY_WORDS
+# These send money on to a person or company, so what follows is a purpose.
+TRANSFER_SERVICES = {"transferwise", "wise"}
+PROVIDER_COMPANY = {"bank", "europe", "sa", "ab", "publ", "payments", "payment", "limited", "by", "pay"} | COMPANY_WORDS
 PAYPAL_COMPANY = {"europe", "s", "a", "r", "l", "rl", "sa", "c", "sca", "et", "cie", "pp", "luxembourg"}
 # Found between the provider and the shop, or instead of a shop.
 REFERENCE_WORDS = set(
@@ -72,9 +75,15 @@ REFERENCE_WORDS = set(
 )
 # The shop follows these words, whatever else is printed.
 SHOP_FOLLOWS = re.compile(r"\b(?:einkauf bei|purchase at|zahlung an|kauf bei)\s+")
+# Account numbers, which some banks print between the payee and the purpose.
+ACCOUNT = re.compile(r"\biban:?\s*[a-z]{2}\d{2}(?:\s?[a-z0-9]{4}){2,7}(?:\s?\d{1,3})?\b|\bbic:?\s*[a-z0-9]{8,11}\b")
+CASH = re.compile(
+    r"\b(?:bargeldauszahlung|bargeldabhebung|geldautomat|auszahlung gaa|(?:deutsche )?bank ga|ga nr)\b"
+)
+CASH_NAME = "Cash withdrawal"
 # What follows is technical: mandates, card numbers, account numbers.
 TECHNICAL_PART = re.compile(
-    r"\b(?:gl(?:ä|ae)ubiger|creditor|mandat|mandatsref|mand-?id|mref|cred|iban|bic|kartennr|folgenr|verfalld)\b"
+    r"\b(?:gl(?:ä|ae)ubiger|creditor|mandat|mandatsref|mand-?id|mref|cred|kartennr|folgenr|verfalld)\b"
     # A creditor number is the same for every payment to that creditor.
     r"|\b[a-z]{2}\d{2}zzz[a-z0-9]+"
 )
@@ -160,6 +169,16 @@ def _references(lower, tokens):
     return {word for word, _, end in tokens[1:] if re.match(r"-\d", lower[end:])}
 
 
+def _words(lower, end):
+    """Words with their positions, without account numbers."""
+    accounts = [m.span() for m in ACCOUNT.finditer(lower, 0, end)]
+    return [
+        (m.group(), m.start(), m.end())
+        for m in WORD.finditer(lower, 0, end)
+        if not any(start <= m.start() < stop for start, stop in accounts)
+    ]
+
+
 def _without_shop(text, lower, provider):
     """
     (words, name) of a payment that names a provider, but no shop. The words
@@ -167,11 +186,12 @@ def _without_shop(text, lower, provider):
     """
     technical = TECHNICAL_PART.search(lower)
     limit = technical.start() if technical else len(lower)
-    tokens = [(m.group(), m.start(), m.end()) for m in WORD.finditer(lower, 0, limit)]
+    tokens = _words(lower, limit)
     first = next(i for i, t in enumerate(tokens) if t[0] == provider)
     past, _ = _after_provider(tokens)
     numbers = next((i for i in range(past, len(tokens)) if _is_reference(tokens[i][0])), None)
     label = PROVIDERS.get(provider, f"{provider.capitalize()} Pay")
+    label = f"Unknown {'recipient' if provider in TRANSFER_SERVICES else 'shop'} via {label}"
     if numbers is None:
         return tokens[first:past], label
     last = numbers
@@ -180,7 +200,9 @@ def _without_shop(text, lower, provider):
     reference = text[tokens[numbers][1]:tokens[last][2]]
     # '24-01-2026T13:55:21' reads better as '24-01-2026 13:55'.
     reference = re.sub(r"(\d{4})\s?[Tt](\d\d:\d\d)(:\d\d)?", r"\1 \2", reference)
-    return tokens[first:last + 1], f"{label}, {reference}"
+    # A rule has to repeat every word in between, account numbers included.
+    between = WORD.finditer(lower, tokens[first][1], tokens[last][2])
+    return [(m.group(), m.start(), m.end()) for m in between], f"{label}, {reference}"
 
 
 def _find_payee(description, places):
@@ -193,10 +215,14 @@ def _find_payee(description, places):
     if len(lower) != len(text):  # rare letters change length in lower case
         text = lower
 
+    cash = CASH.search(lower)
+    if cash:
+        return text, [(m.group(), m.start(), m.end()) for m in WORD.finditer(lower, *cash.span())], CASH_NAME
+
     # A card payment names the merchant in front of '//', the city behind it.
     card = CARD_PLACE.search(lower)
     end = card.start() if card else len(lower)
-    tokens = [(m.group(), m.start(), m.end()) for m in WORD.finditer(lower, 0, end)]
+    tokens = _words(lower, end)
     past_provider, provider = _after_provider(tokens)
 
     shop = SHOP_FOLLOWS.search(lower, 0, end)
@@ -206,6 +232,8 @@ def _find_payee(description, places):
         if words:
             return text, words, None
 
+    if provider in TRANSFER_SERVICES:
+        return text, *_without_shop(text, lower, provider)
     if provider:
         technical = TECHNICAL_PART.search(lower)
         limit = technical.start() if technical else end
@@ -318,5 +346,5 @@ def name_payees(descriptions):
         match = " ".join(word for word, _, _ in words)
         # The first payment decides how the name is written.
         name = names.setdefault(match, unclear_name or _display(text, words))
-        result.append(Payee(match, name, unclear_name is not None))
+        result.append(Payee(match, name, unclear_name not in (None, CASH_NAME)))
     return result

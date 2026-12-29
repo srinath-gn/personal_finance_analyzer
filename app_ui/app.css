@@ -177,6 +177,12 @@ footer { margin-top: auto; padding-top: 16px; padding-bottom: 16px; border-top: 
 .assign { flex: 999 1 520px; min-width: 0; padding: 36px clamp(20px, 5vw, 64px) 44px; }
 .assign h2 { font-size: clamp(26px, 3.2vw, 38px); overflow-wrap: anywhere; }
 .assign .facts { margin: 12px 0 26px; font-size: 17px; overflow-wrap: anywhere; }
+.single { margin: 0 0 22px; max-width: 900px; border-top: 1px solid var(--line); }
+.single .payment { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.saving { min-height: 26px; margin: 0 0 8px; font-weight: 600; }
+.chips .button[aria-disabled="true"] { cursor: progress; }
+.chips .button[aria-disabled="true"][aria-pressed="false"] { opacity: .55; }
+textarea { display: block; width: 100%; margin-top: 14px; padding: 12px; border: 2px solid var(--field); border-radius: 8px; font: 13px/1.5 monospace; }
 .chips { display: flex; flex-wrap: wrap; gap: 10px; }
 .chips .button[aria-pressed="true"] { background: var(--slate); color: #ffffff; }
 .hint { margin-top: 26px; padding-top: 18px; border-top: 1px solid var(--line); color: var(--muted); max-width: 42em; }

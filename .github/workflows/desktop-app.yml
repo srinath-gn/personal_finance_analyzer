@@ -60,7 +60,8 @@ jobs:
 
       # pip picks packages for the macOS of the build computer. These ones have
       # variants for older Macs. pdfplumber asks for a newer pypdfium2, but
-      # uses it only to draw pages as images, which the app never does.
+      # uses it only to draw pages as images. The app reads text with it, which
+      # "--check" tries with the version packed here.
       - name: Use packages that run on macOS 11
         if: runner.os == 'macOS'
         run: |
@@ -102,14 +103,15 @@ jobs:
       - name: Pack (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive "dist/Finance Analyzer" "${{ matrix.file }}"
+        run: Compress-Archive "dist/Finance Analyzer/*" "${{ matrix.file }}"
       - name: Pack (Mac)
         if: runner.os == 'macOS'
         run: ditto -c -k --keepParent "dist/Finance Analyzer.app" "${{ matrix.file }}"
-      - uses: actions/upload-artifact@v4
+      # Without "archive: false", GitHub packs the ZIP into a second one.
+      - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.file }}
           path: ${{ matrix.file }}
+          archive: false
           retention-days: 14
 
   release:
@@ -119,7 +121,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
       - run: gh release upload "$TAG" Finance-Analyzer-*.zip --repo "$GITHUB_REPOSITORY"

@@ -114,6 +114,10 @@ class Workspace:
                 **insights.category_list(self.ledger, self.rules, self._own_categories()),
             }
 
+    def payee_payments(self, payee_key):
+        with self._lock:
+            return {"payments": insights.payee_payments(self.ledger, payee_key)}
+
     def statements(self):
         """All statements in the order of their month, and what is missing."""
         with self._lock:
@@ -254,6 +258,8 @@ class Workspace:
         with self._lock:
             payee = self._payee(payee_key)
             data = self._private()
+            if payee["broad"]:
+                payee = {**payee, "key": f"{payee['direction']}|{payee['broad']}", "name": f"all “{payee['broad']}” payments"}
             kept = self._without(data, payee)
             if len(kept) == len(data.get("payees", [])):
                 raise ChangeError(f"You have not assigned a category to {payee['name']}.")

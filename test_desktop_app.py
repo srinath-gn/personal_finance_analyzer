@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 import app
+import bank_parsers
 import example_statements
 import insights
 import statement_store
@@ -81,11 +82,28 @@ class PayeeNameTests(unittest.TestCase):
             "Kartenzahlung / SumUp//Muenchen/DE 24-01-2026T13:55:21 Kartennr. 1",
         ]
         payees = name_payees(texts)
-        self.assertEqual(payees[0].name, "Klarna, 8412345678")
+        self.assertEqual(payees[0].name, "Unknown shop via Klarna, 8412345678")
         self.assertEqual(len({p.match for p in payees}), 3)
         for text, payee in zip(texts, payees):
             self.assertTrue(payee.unclear)
             self.assertIn(f" {payee.match} ", f" {loosen(normalize(text))} ")
+
+    def test_transfer_service(self):
+        text = "SEPA Überweisung an TransferWise Europe SA IBAN BE00 0000 0000 0000 BIC TRWIBEB1XXX P1234567 Miete"
+        payee = self.name(text)
+        self.assertEqual((payee.name, payee.unclear), ("Unknown recipient via Wise, P1234567", True))
+        self.assertIn(f" {payee.match} ", f" {loosen(normalize(text))} ")
+
+    def test_shop_behind_an_account_number(self):
+        text = "Überweisung an Klarna Bank AB IBAN SE00 0000 0000 0000 0000 0000 BIC NDEASESSXXX KLANGWERK 1234"
+        self.assertEqual(self.name(text).name, "Klangwerk")
+
+    def test_cash_is_not_a_payment_to_the_bank(self):
+        for text in ("Bargeldauszahlung GAA Deutsche Bank//MUENCHEN/DE 01-07-2023",
+                     "Deutsche Bank GA NR00001234 BLZ00000000 0 01.07/12.00UHR MUENCHEN"):
+            self.assertEqual((self.name(text).name, self.name(text).unclear), ("Cash withdrawal", False))
+            rules = RuleSet.from_files(PUBLIC_RULES)
+            self.assertEqual(rules.classify(text, -50).category, "ATM Withdrawal")
 
     def test_rules_that_name_no_payee(self):
         for match in ("klarna bank", "munchen", "sumup", "paypal europe"):
@@ -220,6 +238,36 @@ class OlderLayoutTests(unittest.TestCase):
         with self.assertRaises(StatementError) as caught:
             self.unknown("141,00")
         self.assertEqual(caught.exception.label, "No payments found")
+
+
+class UnreadPdfTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "statement.pdf"
+
+    def test_second_library_takes_over(self):
+        payments = [(date(2026, 7, 5), "KIOSK", "Kartenzahlung", -10.0), (date(2026, 7, 9), "HOFLADEN", "Kartenzahlung", -5.0)]
+        example_statements.write_pdf(self.path, example_statements._ing_pages(7, payments, 100, 85))
+        unreadable = [[bank_parsers.Line.from_text("(cid:12)(cid:7) (cid:3)")]]
+        with mock.patch.object(bank_parsers, "read_pdf_lines", return_value=unreadable):
+            record = quiet(statement_store.read_statement, self.path)
+        self.assertEqual((record["bank"], record["balance"], len(record["transactions"])), ("ING", "ok", 2))
+
+    def test_both_libraries_see_the_same_text(self):
+        for path in write_examples(self.path.parent)[:2]:
+            first, second = bank_parsers.read_pdf_lines(path), bank_parsers.read_pdf_lines_again(path)
+            self.assertEqual([[l.text for l in p] for p in first], [[l.text for l in p] for p in second])
+
+    def test_description_of_a_pdf_hides_names_and_numbers(self):
+        example_statements.write_pdf(self.path, [table_page(
+            ("Kontoauszug vom 01.07.2023 bis 31.07.2023", None), ("Kontoinhaber: Erika Beispiel", None),
+            ("03.07. 03.07. Kartenzahlung", "- 12,34"),
+        )])
+        text = statement_store.masked_layout(self.path, "No payments found")
+        self.assertIn("Kontoauszug vom 00.00.0000 bis 00.00.0000", text)
+        self.assertIn("Kontoinhaber: Xxxxx Xxxxxxxx", text)
+        self.assertIn("00.00. 00.00. Kartenzahlung - 00,00", text)
 
 
 class ExampleCase(unittest.TestCase):
@@ -404,10 +452,23 @@ class CategoryChangeTests(ExampleCase):
         self.workspace.private_rules_file.write_text(json.dumps({"version": 1, "merchants": [], "payees": [
             {"name": "Klarna Bank", "match": "klarna bank", "category": "Shopping", "direction": "expense"},
         ]}), encoding="utf-8")
-        (payee,) = self.workspace.payees()["payees"]
-        self.assertTrue(payee["broad"])
-        self.workspace.unassign(payee["key"])
-        self.assertEqual({p["name"] for p in self.workspace.payees()["payees"]}, {"Klangwerk", "Blumenhaus"})
+        payee, other = self.workspace.payees()["payees"]
+        self.assertEqual((payee["name"], other["name"]), ("Blumenhaus", "Klangwerk"))
+        self.assertEqual((payee["broad"], payee["category"]), ("klarna bank", "Shopping"))
+        # One shop can differ from the earlier choice, which can also be removed.
+        self.workspace.assign(payee["key"], "Dining")
+        self.assertEqual(self.payee("Blumenhaus")["category"], "Dining")
+        self.assertEqual(self.payee("Klangwerk")["category"], "Shopping")
+        self.workspace.unassign(other["key"])
+        self.assertTrue(self.payee("Klangwerk")["open"])
+        self.assertEqual(self.payee("Blumenhaus")["category"], "Dining")
+
+    def test_single_payments_of_a_payee(self):
+        payee = self.payee("Hofladen Meier")
+        payments = self.workspace.payee_payments(payee["key"])["payments"]
+        self.assertEqual(len(payments), payee["count"])
+        self.assertEqual(payments[0]["date"][3:], "11.2026")
+        self.assertIn("HOFLADEN MEIER", payments[0]["text"])
 
     def test_every_payee_can_be_assigned(self):
         for payee in self.workspace.payees()["payees"]:

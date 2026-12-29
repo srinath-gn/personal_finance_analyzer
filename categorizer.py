@@ -59,6 +59,19 @@ class Rule:
     source: str
     pattern: re.Pattern
     loose_pattern: re.Pattern | None = None
+    loose_keyword: str = ""
+
+    def matches(self, text, loose_text):
+        # Looking for the plain keyword first is much faster than the pattern.
+        if self.keyword in text and self.pattern.search(text):
+            return True
+        # Private rules also ignore punctuation differences, because PDF
+        # text often turns spaces or umlauts into dots ('zettle..pinsa').
+        return (
+            self.loose_pattern is not None
+            and self.loose_keyword in loose_text
+            and self.loose_pattern.search(loose_text) is not None
+        )
 
 
 @dataclass(frozen=True)
@@ -318,9 +331,12 @@ class RuleSet:
                     f"{where} ('{phrase}'): direction must be one of {sorted(DIRECTIONS)}"
                 )
             pattern = _whole_word_pattern(phrase)
-            rules.append(Rule(categories[name], direction, phrase, "private", pattern, pattern))
+            rules.append(Rule(categories[name], direction, phrase, "private", pattern, pattern, phrase))
 
-        return sorted(rules, key=lambda rule: -len(rule.keyword))
+        # A rule for a payment provider ('klarna bank') comes after the shops.
+        from payees import is_no_payee
+
+        return sorted(rules, key=lambda rule: (is_no_payee(rule.keyword), -len(rule.keyword)))
 
     @staticmethod
     def _private_rules(private: dict, categories: dict[str, Category], former_names: dict) -> list[Rule]:
@@ -365,7 +381,7 @@ class RuleSet:
                 rules.append(
                     Rule(category, direction, keyword, "private",
                          _contains_pattern(keyword),
-                         _contains_pattern(loose) if loose else None)
+                         _contains_pattern(loose) if loose else None, loose)
                 )
         return rules
 
@@ -388,11 +404,7 @@ class RuleSet:
         for rule in self.rules:
             if not self._direction_ok(rule.direction, amount):
                 continue
-            # Private rules also ignore punctuation differences, because PDF
-            # text often turns spaces or umlauts into dots ('zettle..pinsa').
-            if rule.pattern.search(text) or (
-                rule.loose_pattern is not None and rule.loose_pattern.search(loose_text)
-            ):
+            if rule.matches(text, loose_text):
                 category = rule.category
                 return CategoryResult(
                     category=category.name,

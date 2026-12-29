@@ -119,7 +119,10 @@ class Line:
 
 def lines_from_page(page, y_tolerance=3):
     """Group a pdfplumber page's words into lines, top to bottom."""
-    words = page.extract_words(x_tolerance=2, y_tolerance=y_tolerance)
+    return lines_from_words(page.extract_words(x_tolerance=2, y_tolerance=y_tolerance), y_tolerance)
+
+
+def lines_from_words(words, y_tolerance=3):
     words.sort(key=lambda word: (round(word["top"]), word["x0"]))
 
     lines = []
@@ -190,6 +193,54 @@ def read_pdf_lines(filepath):
 
     with pdfplumber.open(filepath) as pdf:
         return [lines_from_page(page) for page in pdf.pages]
+
+
+def read_pdf_lines_again(filepath, max_pages=MAX_PDF_PAGES):
+    """
+    Like read_pdf_lines, with PDFium, the PDF library of the Chrome browser.
+
+    For PDFs whose text pdfplumber cannot read or takes apart wrongly.
+    """
+    import pypdfium2
+
+    document = pypdfium2.PdfDocument(str(filepath))
+    try:
+        if len(document) > max_pages:
+            raise PdfLimitError(f"The PDF has {len(document)} pages.")
+        return [lines_from_words(_pdfium_words(page)) for page in document]
+    finally:
+        document.close()
+
+
+def _pdfium_words(page):
+    """The words of a page with the positions pdfplumber would give."""
+    textpage = page.get_textpage()
+    rotation = page.get_rotation()
+    words, current = [], None
+
+    for index in range(textpage.count_chars()):
+        letter = textpage.get_text_range(index, 1)
+        if not letter.strip() or ord(letter[0]) < 32:
+            current = None
+            continue
+        left, bottom, right, top = textpage.get_charbox(index, loose=True)
+        # A turned page keeps its text upright only when it is shown.
+        if rotation == 90:
+            left, right, top = bottom, top, left
+        elif rotation == 180:
+            left, right, top = -right, -left, bottom
+        elif rotation == 270:
+            left, right, top = -top, -bottom, -right
+        else:
+            top = -top
+        size = abs(right - left)
+        if current and abs(top - current["top"]) <= 3 and -size <= left - current["x1"] <= 2:
+            current["text"] += letter
+            current["x1"] = right
+        else:
+            current = {"text": letter, "x0": left, "x1": right, "top": top}
+            words.append(current)
+    return words
 
 
 def normalize(text):

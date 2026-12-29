@@ -175,13 +175,21 @@ def get_pdf_header_text(filepath, max_pages=1):
     """
     header_parts = []
 
-    with pdfplumber.open(filepath) as pdf:
-        for page in pdf.pages[:max_pages]:
-            text = page.extract_text(x_tolerance=2)
-            if text:
-                header_parts.append(text)
+    try:
+        with pdfplumber.open(filepath) as pdf:
+            for page in pdf.pages[:max_pages]:
+                text = page.extract_text(x_tolerance=2)
+                if text:
+                    header_parts.append(text)
+    except Exception:
+        logging.info("The first page could not be read; trying a second PDF library.")
 
-    return "\n".join(header_parts)
+    header = "\n".join(header_parts)
+    if not re.search(r"\d\s*\.\s*\d{1,2}\s*\.\s*\d{4}", header):
+        # No date: the text may be readable for the second PDF library only.
+        pages = bank_parsers.read_pdf_lines_again(filepath)[:max_pages]
+        header += "\n" + "\n".join(line.text for page in pages for line in page)
+    return header
 
 
 def extract_statement_folder_name_from_text(header_text):
@@ -819,58 +827,40 @@ class GermanBankParser:
         self.balance_message = ""
 
     def extract_data(self):
-        pages = bank_parsers.read_pdf_lines(self.filepath)
-        # Postbank's own layout has a table header of its own, so it is
-        # recognised even when the letterhead names no bank.
-        detected = (
-            "postbank" if bank_parsers.is_old_postbank(pages)
-            else bank_parsers.detect_statement_bank(pages)
+        """
+        Read the payments. When the text of the PDF gives no payments, or
+        payments that do not match the balances, the PDF is read once more
+        with a second PDF library, and the better result is kept.
+        """
+        results, error = [], None
+        for read, page_texts in (
+            (bank_parsers.read_pdf_lines, self._page_texts),
+            (bank_parsers.read_pdf_lines_again, None),
+        ):
+            try:
+                results.append(self._read(read(self.filepath), page_texts))
+            except bank_parsers.PdfLimitError:
+                raise
+            except Exception as problem:  # damaged for this library
+                error = error or problem
+                continue
+            if results[-1]["status"] != "mismatch" and not results[-1]["df"].empty:
+                break
+        if not results:
+            raise error
+
+        order = {"ok": 0, "unavailable": 1, "mismatch": 2}
+        best = min(results, key=lambda r: (r["df"].empty, order[r["status"]]))
+        self.bank, self.df = best["bank"], best["df"]
+        self.opening_balance, self.closing_balance = best["opening"], best["closing"]
+        self.balance_status, self.balance_message = best["status"], best["message"]
+        df = self.df
+
+        logging.info("Bank layout: %s", bank_parsers.SUPPORTED_BANKS[self.bank])
+        print(
+            f"Extracted {len(df)} transactions "
+            f"({bank_parsers.SUPPORTED_BANKS[self.bank]} layout)."
         )
-        self.bank = detected or "deutsche_bank"
-
-        if detected is None:
-            logging.info(
-                "Bank not recognised from the letterhead; using the "
-                "Deutsche Bank layout."
-            )
-        else:
-            logging.info(
-                "Detected bank layout: %s",
-                bank_parsers.SUPPORTED_BANKS[self.bank],
-            )
-
-        if self.bank == "deutsche_bank":
-            df = self._extract_deutsche_bank()
-            self.opening_balance, self.closing_balance = (
-                bank_parsers.balances_from_pages(pages)
-            )
-        else:
-            print(f"Processing {self.filepath}...")
-            parsed = bank_parsers.parse_pages(self.bank, pages)
-            df = parsed.to_dataframe()
-            self.opening_balance = parsed.opening_balance
-            self.closing_balance = parsed.closing_balance
-            print(
-                f"Extracted {len(df)} transactions "
-                f"({bank_parsers.SUPPORTED_BANKS[self.bank]} layout)."
-            )
-
-        self.balance_status, self.balance_message = bank_parsers.check_balances(
-            df, self.opening_balance, self.closing_balance
-        )
-        if df.empty or self.balance_status == "mismatch":
-            # Banks change their layout over the years. Another way of reading
-            # the statement counts only when it matches the printed balances.
-            parsed = bank_parsers.read_unknown_layout(pages)
-            if parsed:
-                logging.info("Read with the general layout; the balances match.")
-                df = parsed.to_dataframe()
-                self.opening_balance = parsed.opening_balance
-                self.closing_balance = parsed.closing_balance
-                self.balance_status, self.balance_message = bank_parsers.check_balances(
-                    df, self.opening_balance, self.closing_balance
-                )
-        self.df = df
 
         # The message holds the account balances. It is shown on screen
         # only; the log keeps the outcome, like the rest of the normal log.
@@ -883,6 +873,43 @@ class GermanBankParser:
             logging.info("Balance check: %s", self.balance_status)
 
         return df
+
+    def _page_texts(self):
+        with pdfplumber.open(self.filepath) as pdf:
+            return [(page.extract_text(x_tolerance=2) or "").split("\n") for page in pdf.pages]
+
+    def _read(self, pages, page_texts=None):
+        """The bank, payments and balances found in the lines of a PDF."""
+        # Postbank's own layout has a table header of its own, so it is
+        # recognised even when the letterhead names no bank. Statements of
+        # an unknown bank are read with the Deutsche Bank layout.
+        if bank_parsers.is_old_postbank(pages):
+            bank = "postbank"
+        else:
+            bank = bank_parsers.detect_statement_bank(pages) or "deutsche_bank"
+
+        if bank == "deutsche_bank":
+            df = self._extract_deutsche_bank(
+                page_texts() if page_texts else [[line.text for line in page] for page in pages]
+            )
+            opening, closing = bank_parsers.balances_from_pages(pages)
+        else:
+            parsed = bank_parsers.parse_pages(bank, pages)
+            df, opening, closing = parsed.to_dataframe(), parsed.opening_balance, parsed.closing_balance
+
+        status, message = bank_parsers.check_balances(df, opening, closing)
+        if df.empty or status == "mismatch":
+            # Banks change their layout over the years. Another way of reading
+            # the statement counts only when it matches the printed balances.
+            parsed = bank_parsers.read_unknown_layout(pages)
+            if parsed:
+                logging.info("Read with the general layout; the balances match.")
+                df, opening, closing = parsed.to_dataframe(), parsed.opening_balance, parsed.closing_balance
+                status, message = bank_parsers.check_balances(df, opening, closing)
+        return {
+            "bank": bank, "df": df, "opening": opening, "closing": closing,
+            "status": status, "message": message,
+        }
 
     @staticmethod
     def parse_german_float(value_str):
@@ -908,9 +935,8 @@ class GermanBankParser:
         except ValueError:
             return 0.0
 
-    def _extract_deutsche_bank(self):
+    def _extract_deutsche_bank(self, pages):
         """Deutsche Bank / Postbank layout: 'Buchung' / 'Valuta' table."""
-        print(f"Processing {self.filepath}...")
         transactions = []
 
         current_tx = None
@@ -937,81 +963,73 @@ class GermanBankParser:
             "Gläubiger-ID",
         ]
 
-        with pdfplumber.open(self.filepath) as pdf:
-            for page in pdf.pages:
-                text = page.extract_text(x_tolerance=2)
+        for lines in pages:
+            # Until 2021 a page began with 'Auszug Seite IBAN BIC (SWIFT)',
+            # which also ends a table. When a page has its own table
+            # header, reading starts there.
+            if any("buchung" in l.lower() and "valuta" in l.lower() for l in lines):
+                start_processing = False
 
-                if not text:
+            for line in lines:
+                line_lower = line.lower()
+
+                # --- PHASE 1: SEARCH FOR HEADER ---
+                if not start_processing:
+                    if "buchung" in line_lower and "valuta" in line_lower:
+                        start_processing = True
                     continue
 
-                lines = text.split("\n")
+                # --- PHASE 2: PROCESSING TRANSACTIONS ---
 
-                # Until 2021 a page began with 'Auszug Seite IBAN BIC (SWIFT)',
-                # which also ends a table. When a page has its own table
-                # header, reading starts there.
-                if any("buchung" in l.lower() and "valuta" in l.lower() for l in lines):
+                # Stop at footer / table-end markers
+                # (a payment can be called 'Übertrag (Überweisung)').
+                if not re.match(
+                    r"\s*\d{2}\.\d{2}\.\s*\d{2}\.\d{2}\.\D.*[+-]\s?[\d.]+,\d{2}\s*$", line
+                ) and any(trigger in line_lower for trigger in stop_triggers):
                     start_processing = False
+                    break
 
-                for line in lines:
-                    line_lower = line.lower()
+                # --- FIND ANCHOR (Amount) ---
+                amount_match = re.search(r"([+-]\s?[\d\.]+,\d{2})", line)
 
-                    # --- PHASE 1: SEARCH FOR HEADER ---
-                    if not start_processing:
-                        if "buchung" in line_lower and "valuta" in line_lower:
-                            start_processing = True
-                        continue
+                if amount_match:
+                    # Save previous transaction
+                    if current_tx:
+                        transactions.append(current_tx)
 
-                    # --- PHASE 2: PROCESSING TRANSACTIONS ---
+                    raw_amount = amount_match.group(1)
+                    amount = self.parse_german_float(raw_amount)
 
-                    # Stop at footer / table-end markers
-                    # (a payment can be called 'Übertrag (Überweisung)').
-                    if not re.match(
-                        r"\s*\d{2}\.\d{2}\.\s*\d{2}\.\d{2}\.\D.*[+-]\s?[\d.]+,\d{2}\s*$", line
-                    ) and any(trigger in line_lower for trigger in stop_triggers):
-                        start_processing = False
-                        break
+                    # Extract date (dd.mm.)
+                    date_match = re.search(r"(\d{2}\.\d{2}\.)", line)
+                    date = date_match.group(1) if date_match else ""
 
-                    # --- FIND ANCHOR (Amount) ---
-                    amount_match = re.search(r"([+-]\s?[\d\.]+,\d{2})", line)
+                    # Extract description
+                    clean_desc = line.replace(raw_amount, " ").replace(date, " ").strip()
 
-                    if amount_match:
-                        # Save previous transaction
-                        if current_tx:
-                            transactions.append(current_tx)
+                    current_tx = {
+                        "Date_Part": date,
+                        "Year_Part": "",
+                        "Description": clean_desc,
+                        "Amount": amount,
+                    }
 
-                        raw_amount = amount_match.group(1)
-                        amount = self.parse_german_float(raw_amount)
+                elif current_tx:
+                    # --- CONTINUATION LINES ---
+                    year_match = re.search(r"^\s*(\d{4})\s", line)
 
-                        # Extract date (dd.mm.)
-                        date_match = re.search(r"(\d{2}\.\d{2}\.)", line)
-                        date = date_match.group(1) if date_match else ""
-
-                        # Extract description
-                        clean_desc = line.replace(raw_amount, " ").replace(date, " ").strip()
-
-                        current_tx = {
-                            "Date_Part": date,
-                            "Year_Part": "",
-                            "Description": clean_desc,
-                            "Amount": amount,
-                        }
-
-                    elif current_tx:
-                        # --- CONTINUATION LINES ---
-                        year_match = re.search(r"^\s*(\d{4})\s", line)
-
-                        if year_match and not current_tx["Year_Part"]:
-                            current_tx["Year_Part"] = year_match.group(1)
-                            line_content = line.replace(
-                                year_match.group(1), " "
-                            ).strip()
-                            current_tx["Description"] += " " + line_content
-                        else:
-                            # Avoid page numbers and page-break furniture
-                            # (repeated table header, document codes,
-                            # 'Auszug Seite IBAN' line) within the table.
-                            if "seite" not in line_lower and not is_page_furniture(line):
-                                current_tx["Description"] += " " + line.strip()
+                    if year_match and not current_tx["Year_Part"]:
+                        current_tx["Year_Part"] = year_match.group(1)
+                        line_content = line.replace(
+                            year_match.group(1), " "
+                        ).strip()
+                        current_tx["Description"] += " " + line_content
+                    else:
+                        # Avoid page numbers and page-break furniture
+                        # (repeated table header, document codes,
+                        # 'Auszug Seite IBAN' line) within the table.
+                        if "seite" not in line_lower and not is_page_furniture(line):
+                            current_tx["Description"] += " " + line.strip()
 
         # Append final transaction
         if current_tx:
@@ -1038,9 +1056,7 @@ class GermanBankParser:
                 }
             )
 
-        self.df = pd.DataFrame(final_data)
-        print(f"Extracted {len(self.df)} transactions.")
-        return self.df
+        return pd.DataFrame(final_data)
 
 # Spreadsheet programs run a cell that starts with one of these as a formula.
 FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")

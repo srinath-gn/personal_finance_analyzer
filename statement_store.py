@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sys
 import threading
 from datetime import date, datetime
@@ -28,6 +29,7 @@ from annual_review import (
     statement_period,
 )
 from finance_analyzer import GermanBankParser
+from version import __version__
 
 APP_NAME = "Finance Analyzer"
 FORMAT_VERSION = 1
@@ -78,6 +80,53 @@ def is_password_error(error):
     return False
 
 
+# Printed words that say something about the layout, and nothing about the user.
+LAYOUT_WORDS = set(
+    """
+    kontoauszug vom bis kontoinhaber auszug jahr seite von iban bic swift alter neuer saldo per
+    kontostand buchung valuta wert vorgang buchungsinformation soll haben betrag eur datum umsatz
+    text belastung gutschrift bu-tag bu.tag sepa lastschrift lastschrifteinzug überweisung an
+    kartenzahlung bargeldauszahlung gaa dauerauftrag verwendungszweck kundenreferenz übertrag
+    deutsche bank postbank ag commerzbank sparkasse ing dkb volksbank filiale filialnummer
+    kontonummer summe zahlungseingänge zahlungsausgänge januar februar märz april mai juni juli
+    august september oktober november dezember
+    """.split()
+)
+
+
+def mask(line):
+    """'Kartenzahlung Max 12,50' -> 'Kartenzahlung Xxx 00,00'."""
+    def hidden(match):
+        word = match.group()
+        if word.lower().rstrip(":") in LAYOUT_WORDS:
+            return word
+        word = re.sub(r"\d", "0", word)
+        return re.sub(r"[^\W\d_]", lambda m: "X" if m.group().isupper() else "x", word)
+
+    return re.sub(r"[^\s/]+", hidden, line)
+
+
+def masked_layout(path, reason):
+    """
+    A description of a PDF that was not read, for a bug report. Names,
+    numbers and amounts are replaced; only words of the layout stay.
+    """
+    parts = [f"Finance Analyzer {__version__}", f"Reason: {reason}"]
+    readers = (("Reader 1", bank_parsers.read_pdf_lines), ("Reader 2", bank_parsers.read_pdf_lines_again))
+    for name, read in readers:
+        try:
+            pages = read(path)
+        except Exception as error:
+            parts.append(f"{name}: {type(error).__name__}")
+            continue
+        lines = [[line.text for line in page] for page in pages]
+        parts.append(f"{name}: {len(pages)} pages, {[sum(map(len, page)) for page in lines[:12]]} characters")
+        for number, page in enumerate(lines[:2], start=1):
+            parts.append(f"Page {number}")
+            parts += [f"  {mask(line)[:160]}" for line in page[:45 if number == 1 else 20]]
+    return "\n".join(parts)
+
+
 def read_statement(path):
     """
     Read one statement PDF and return its record, a dict ready for JSON.
@@ -98,10 +147,20 @@ def read_statement(path):
                 f"{name} is protected with a password. Please add a copy without a password.",
             ) from error
         logging.info("PDF could not be read", exc_info=True)
-        raise StatementError(
-            "Could not be read",
-            f"{name} is damaged or is not a PDF. Please download it again from your bank.",
-        ) from error
+        problem, lines = None, []
+
+    if not problem and not any(line.text.strip() for page in lines for line in page):
+        # Another PDF library can sometimes read what the first one cannot.
+        try:
+            again = bank_parsers.read_pdf_lines_again(path)
+        except Exception as error:
+            if not lines:
+                raise StatementError(
+                    "Could not be read",
+                    f"{name} is damaged or is not a PDF. Please download it again from your bank.",
+                ) from error
+        else:
+            lines = again
 
     if problem:
         raise StatementError("Too large", problem)

@@ -14,7 +14,7 @@ import pandas as pd
 
 from annual_review import eur, month_label, select_statements
 from categorizer import FIXED, OTHER
-from payees import is_no_payee, name_payees
+from payees import CASH_NAME, is_no_payee, name_payees
 
 MONTHS = [
     "January", "February", "March", "April", "May", "June",
@@ -147,11 +147,11 @@ def build_ledger(store, rules, payee_names=None):
 
 
 def add_payees(transactions, rules, payee_names):
-    """Add the columns Direction, Payee, Match, Unclear and Assigned."""
+    """Add the columns Direction, Payee, Match, Unclear, Assigned and Broad."""
     transactions["Direction"] = [
         "income" if amount > 0 else "expense" for amount in transactions["Amount"]
     ]
-    names, matches, unclear, assigned = {}, {}, {}, set()
+    names, matches, unclear, assigned, broad = {}, {}, {}, set(), {}
     for _, group in transactions.groupby("Direction"):
         for index, payee in zip(group.index, name_payees(group["Description"])):
             names[index], matches[index] = payee.name, payee.match
@@ -161,7 +161,13 @@ def add_payees(transactions, rules, payee_names):
     for index, matched_by, keyword in zip(
         transactions.index, transactions["Matched_By"], transactions["Matched_Keyword"]
     ):
-        if matched_by == "private" and keyword in payee_names:
+        if matched_by != "private" or keyword not in payee_names:
+            continue
+        # A rule for a payment provider, a city or the bank of a cash machine
+        # gives the category, but does not hide who was paid.
+        if keyword != matches[index] and (is_no_payee(keyword) or names[index] == CASH_NAME):
+            broad[index] = keyword
+        else:
             names[index], matches[index] = payee_names[keyword], keyword
             assigned.add(index)
 
@@ -169,6 +175,7 @@ def add_payees(transactions, rules, payee_names):
     transactions["Match"] = [matches[i] for i in transactions.index]
     transactions["Unclear"] = [unclear[i] for i in transactions.index]
     transactions["Assigned"] = [i in assigned for i in transactions.index]
+    transactions["Broad"] = [broad.get(i, "") for i in transactions.index]
 
 
 def label_category(name):
@@ -499,11 +506,30 @@ def payee_list(ledger):
             "assigned": bool(rows["Assigned"].iloc[0]),
             # The statement prints no payee for this payment.
             "unclear": bool(rows["Unclear"].iloc[0]) and not is_no_payee(match),
-            # A category the user gave to all payments of a provider or city.
-            "broad": bool(rows["Assigned"].iloc[0]) and is_no_payee(match),
-            "example": rows["Description"].iloc[-1],
+            # Words of an earlier choice for all payments of a provider or city.
+            "broad": next((words for words in rows["Broad"] if words), ""),
         })
     return sorted(result, key=lambda p: (-p["sum"], p["name"]))
+
+
+def payee_payments(ledger, payee_key):
+    """The single payments of one payee, newest first."""
+    direction, match = payee_key.split("|", 1)
+    rows = ledger.transactions
+    if rows.empty:
+        return []
+    rows = rows[(rows["Direction"] == direction) & (rows["Match"] == match)]
+    found = [
+        ((year, month, str(day)[:2]), text, eur(amount))
+        for year, month, day, text, amount in zip(
+            rows["Year"], rows["Month_Number"], rows["Date"], rows["Description"], rows["Abs_Amount"]
+        )
+    ]
+    found.sort(key=lambda row: row[0], reverse=True)
+    return [
+        {"date": f"{day}.{month:02d}.{year}", "text": text, "amount": amount}
+        for (year, month, day), text, amount in found
+    ]
 
 
 def category_type(category):

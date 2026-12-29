@@ -30,13 +30,14 @@ if sys.stderr is None:
 
 import finance_analyzer
 from annual_review import is_statement_pdf
-from bank_parsers import MAX_PDF_BYTES, SUPPORTED_BANKS
+from bank_parsers import MAX_PDF_BYTES, SUPPORTED_BANKS, read_pdf_lines, read_pdf_lines_again
 from example_statements import EXAMPLE_TODAY, write_examples
 from statement_store import (
     APP_NAME,
     DuplicateStatement,
     StatementError,
     default_data_folder,
+    masked_layout,
 )
 from version import __version__
 from workspace import ChangeError, Workspace
@@ -149,6 +150,10 @@ class Api:
     def payees(self):
         return self._current.payees()
 
+    @answer
+    def payee_payments(self, payee_key):
+        return self._current.payee_payments(payee_key)
+
     # --- Adding statements
 
     @answer
@@ -219,7 +224,7 @@ class Api:
         except DuplicateStatement as error:
             return {"status": "duplicate", "name": path.name, "text": str(error)}
         except StatementError as error:
-            return self._failure(path.name, error.label, str(error))
+            return {**self._failure(path.name, error.label, str(error)), "details": masked_layout(path, error.label)}
         return {"status": "added", "name": path.name, "id": record["id"]}
 
     @staticmethod
@@ -318,10 +323,17 @@ def check_engine():
     with tempfile.TemporaryDirectory() as folder:
         api = Api(Path(folder) / "data", Path(folder) / "private_categories.json")
         files = api.start_examples()["files"]
+        first = api._files[files[0]["token"]]
+        texts = [
+            [line.text for page in read(first) for line in page]
+            for read in (read_pdf_lines, read_pdf_lines_again)
+        ]
         results = [api.add_file(file["token"])["status"] for file in files]
         view = api.insights("Year", None).get("view") or {}
         api.leave_examples()
     problems = []
+    if texts[0] != texts[1]:
+        problems.append("The two PDF libraries read different text from an example statement")
     if results.count("added") != 10 or results.count("failed") != 1:
         problems.append(f"10 example statements and 1 scan expected, got {results}")
     if not view.get("title", "").startswith("Savings in 2026"):
