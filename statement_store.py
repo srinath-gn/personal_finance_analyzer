@@ -124,6 +124,11 @@ def masked_layout(path, reason):
         for number, page in enumerate(lines[:2], start=1):
             parts.append(f"Page {number}")
             parts += [f"  {mask(line)[:160]}" for line in page[:45 if number == 1 else 20]]
+    try:
+        fonts = bank_parsers.describe_fonts(path)
+    except Exception as error:
+        fonts = [type(error).__name__]
+    parts += ["Fonts (which characters occur, not where)"] + [f"  {font}" for font in fonts]
     return "\n".join(parts)
 
 

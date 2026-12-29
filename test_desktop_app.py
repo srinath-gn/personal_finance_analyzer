@@ -13,6 +13,8 @@ from datetime import date
 from pathlib import Path
 from unittest import mock
 
+from pdfminer.pdftypes import PDFStream
+
 import app
 import bank_parsers
 import example_statements
@@ -253,6 +255,62 @@ class UnreadPdfTests(unittest.TestCase):
         with mock.patch.object(bank_parsers, "read_pdf_lines", return_value=unreadable):
             record = quiet(statement_store.read_statement, self.path)
         self.assertEqual((record["bank"], record["balance"], len(record["transactions"])), ("ING", "ok", 2))
+
+    def test_wrong_character_codes_are_repaired(self):
+        """The fault of Deutsche Bank statements until July 2023, rebuilt."""
+        example_statements.write_pdf(self.path, [table_page(
+            ("Deutsche Bank AG", None), ("Kontoauszug vom 01.07.2023 bis 31.07.2023", None),
+            ("Auszug Seite von IBAN Alter Saldo per 30.06.2023", None),
+            ("7 1 10 DE00 0000 0000 0000 0000 00", "EUR + 1.000,00"),
+            ("Buchung Valuta Vorgang Soll Haben", None),
+            ("03.07. 03.07. SEPA Lastschrifteinzug von", "- 45,67"), ("2023 2023 HOFLADEN Meier", None),
+            ("Verwendungszweck/ Kundenreferenz", None), ("RCUR Wiederholungslastschrift", None),
+            ("18.07. 19.07. Kartenzahlung", "- 2,98"), ("2023 2023 KIOSK//Musterstadt/DE", None),
+            ("Neuer Saldo", "EUR + 951,35"),
+        )])
+        right = set("ABCINabcdefgikmnoprstuvwxyzÜä023")
+        stored = {
+            code: chr(code) if chr(code) in right else bank_parsers.wrong_code(chr(code)) for code in range(33, 123)
+        }
+        entries = "\n".join(f"<{code:02X}> <{ord(ch):04X}>" for code, ch in stored.items())
+        cmap = (
+            "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+            "1 begincodespacerange <00> <FF> endcodespacerange\n"
+            f"{len(stored)} beginbfchar\n{entries}\nendbfchar\nendcmap end end"
+        ).encode()
+
+        real_open = bank_parsers.pdfplumber.open
+
+        def open_with_fault(path):
+            pdf = real_open(path)
+            get_font = pdf.rsrcmgr.get_font
+
+            def faulty(objid, spec):
+                stream = PDFStream({}, cmap)
+                return get_font(objid, {**spec, "ToUnicode": stream})
+
+            pdf.rsrcmgr.get_font = faulty
+            return pdf
+
+        with mock.patch.object(bank_parsers.pdfplumber, "open", open_with_fault):
+            with real_open(self.path) as plain, open_with_fault(self.path) as faulty:
+                self.assertIn("Kontoauszug vom 01.07.2023", plain.pages[0].extract_text())
+                self.assertIn("hontoauszug vom 0NK0TK2023 bis 3NK0TK2023", faulty.pages[0].extract_text())
+                self.assertIn("oCro tiederÜoäungsäastscÜrift", faulty.pages[0].extract_text())
+            record = quiet(statement_store.read_statement, self.path)
+            self.assertIn("46:K", statement_store.masked_layout(self.path, "Test"))
+        self.assertEqual((record["year"], record["month"], record["balance"]), (2023, 7, "ok"))
+        self.assertEqual([row[0::2] for row in record["transactions"]], [["03.07.2023", -45.67], ["18.07.2023", -2.98]])
+        self.assertIn("HOFLADEN Meier", record["transactions"][0][1])
+
+    def test_glyph_positions_as_codes_and_fonts_without_the_fault(self):
+        text = "Kontoauszug vom 01.07.2023 Valuta"
+        stored = {ord(ch) - 29: bank_parsers.wrong_code(ch) if ch in "K.17V" else ch for ch in text if ch != " "}
+        repaired = bank_parsers.repair_character_map(stored)
+        self.assertEqual("".join(repaired[ord(ch) - 29] for ch in text if ch != " "), text.replace(" ", ""))
+        self.assertIsNone(bank_parsers.repair_character_map({ord(ch): ch for ch in "Kontoauszug"}))
+        # Codes in the order of first use say nothing about the character.
+        self.assertIsNone(bank_parsers.repair_character_map(dict(enumerate("hontausz0NKT23", start=1))))
 
     def test_both_libraries_see_the_same_text(self):
         for path in write_examples(self.path.parent)[:2]:

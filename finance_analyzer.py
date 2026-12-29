@@ -14,7 +14,6 @@ import argparse
 import subprocess
 import sys
 
-import pdfplumber
 import pandas as pd
 import re
 import shutil
@@ -176,7 +175,7 @@ def get_pdf_header_text(filepath, max_pages=1):
     header_parts = []
 
     try:
-        with pdfplumber.open(filepath) as pdf:
+        with bank_parsers.open_pdf(filepath) as pdf:
             for page in pdf.pages[:max_pages]:
                 text = page.extract_text(x_tolerance=2)
                 if text:
@@ -875,7 +874,7 @@ class GermanBankParser:
         return df
 
     def _page_texts(self):
-        with pdfplumber.open(self.filepath) as pdf:
+        with bank_parsers.open_pdf(self.filepath) as pdf:
             return [(page.extract_text(x_tolerance=2) or "").split("\n") for page in pdf.pages]
 
     def _read(self, pages, page_texts=None):

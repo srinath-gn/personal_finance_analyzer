@@ -33,8 +33,10 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import date
+from io import BytesIO
 
 import pdfplumber
+from pdfminer.pdffont import TrueTypeFont
 import pandas as pd
 
 
@@ -153,6 +155,94 @@ def lines_from_words(words, y_tolerance=3):
     ]
 
 
+# --- Wrong character codes ---------------------------------------------------
+
+# Deutsche Bank statements until July 2023 look right, but the text stored for
+# copying and searching is wrong: '01.07.2023' is stored as '0NK0TK2023' and
+# 'Valuta' as 'saluta'. The bank's software took the number of a character for
+# the position of a glyph in the standard Macintosh glyph order, where position
+# 46 (the number of '.') is 'K'. Only some characters of a font are affected.
+_MAC_GLYPHS = {
+    **{number: chr(number + 29) for number in range(3, 98)},
+    **{98 + i: ch for i, ch in enumerate("ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü")},
+}
+
+
+def wrong_code(character):
+    """What the faulty statements store instead of a character."""
+    return _MAC_GLYPHS.get(ord(character))
+
+
+def repair_character_map(stored, true_maps=()):
+    """
+    The corrected {code: character} map of a font, or None if it is fine.
+
+    The true character follows from the code itself, which is the character's
+    number or its glyph position (29 lower), or from the font file. It is used
+    only when every stored character is either right or wrong in the known way.
+    """
+    guesses = [{code: chr(code + shift) for code in stored if 32 < code + shift < 127} for shift in (0, 29)]
+    guesses += [{code: ch for code, ch in guess.items() if code in stored and "!" <= ch <= "~"} for guess in true_maps]
+
+    for guess in guesses:
+        right = sum(stored[code] == ch for code, ch in guess.items())
+        wrong = sum(stored[code] == wrong_code(ch) for code, ch in guess.items())
+        if wrong and len(guess) >= 0.6 * len(stored) and right + wrong >= 0.95 * len(guess):
+            return {**stored, **guess}
+    return None
+
+
+def _repair_font(font):
+    character_map = getattr(getattr(font, "unicode_map", None), "cid2unichr", None)
+    if not character_map or getattr(font, "codes_checked", False):
+        return font
+    font.codes_checked = True
+    true_maps = []
+    if isinstance(getattr(font, "cid2unicode", None), dict):
+        true_maps.append(font.cid2unicode)
+    if getattr(font, "fontfile", None) is not None:
+        try:
+            embedded = TrueTypeFont("", BytesIO(font.fontfile.get_data())).create_unicode_map()
+            true_maps.append(embedded.cid2unichr)
+        except Exception:  # a font file without its own character table
+            pass
+    font.stored_codes = dict(character_map)
+    repaired = repair_character_map(font.stored_codes, true_maps)
+    if repaired:
+        character_map.update(repaired)
+    return font
+
+
+def open_pdf(filepath):
+    """pdfplumber.open, with the character codes of the fonts repaired."""
+    pdf = pdfplumber.open(filepath)
+    get_font = pdf.rsrcmgr.get_font
+    pdf.rsrcmgr.get_font = lambda *args: _repair_font(get_font(*args))
+    return pdf
+
+
+def describe_fonts(filepath, max_pages=2):
+    """The character codes of the fonts, for the report on an unread PDF."""
+    fonts = {}
+    with pdfplumber.open(filepath) as pdf:
+        get_font = pdf.rsrcmgr.get_font
+
+        def remember(objid, spec):
+            font = _repair_font(get_font(objid, spec))
+            fonts[id(font)] = font
+            return font
+
+        pdf.rsrcmgr.get_font = remember
+        for page in pdf.pages[:max_pages]:
+            page.chars  # reads the page and loads its fonts
+    result = []
+    for font in fonts.values():
+        stored = getattr(font, "stored_codes", {})
+        codes = " ".join(f"{code}:{ch}" for code, ch in sorted(stored.items())[:130])
+        result.append(f"{type(font).__name__}, {len(stored)} codes: {codes}")
+    return result
+
+
 # A monthly statement is a few pages and well under a megabyte. The limits
 # keep a huge or malformed PDF from hanging a run or filling the memory.
 MAX_PDF_BYTES = 20 * 1024 * 1024
@@ -174,7 +264,7 @@ def pdf_limit_problem(filepath, max_bytes=MAX_PDF_BYTES, max_pages=MAX_PDF_PAGES
             f"{max_bytes // 1024 // 1024} MB are not processed."
         )
 
-    with pdfplumber.open(filepath) as pdf:
+    with open_pdf(filepath) as pdf:
         pages = len(pdf.pages)
     if pages > max_pages:
         return (
@@ -191,7 +281,7 @@ def read_pdf_lines(filepath):
     if problem:
         raise PdfLimitError(problem)
 
-    with pdfplumber.open(filepath) as pdf:
+    with open_pdf(filepath) as pdf:
         return [lines_from_page(page) for page in pdf.pages]
 
 

@@ -811,7 +811,7 @@ function reportPanel() {
     toast("The description has been copied.");
   };
   return ["Report an unread PDF", [
-    h("p", {}, "This text describes the layout of the PDF. Every digit is replaced by 0 and every letter by x, except for words of the form itself, such as “Buchung”. Please check it before you share it. The app sends nothing."),
+    h("p", {}, "This text describes the layout of the PDF. Every digit is replaced by 0 and every letter by x, except for words of the form itself, such as “Buchung”. The list of fonts shows which characters occur, but not where. Please check the text before you share it. The app sends nothing."),
     text,
     h("div", { class: "row", style: "margin-top: 18px" }, button("Copy the text", "button primary", copy, "copy-report")),
   ]];
