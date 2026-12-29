@@ -94,13 +94,18 @@ let toastTimer = 0;
 function toast(text, undo, changed) {
   clearTimeout(toastTimer);
   if (!text) return toastBox.replaceChildren();
+  // The message closes on its own (problems stay a little longer), but not while the user points at it.
+  const closeLater = () => {
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast(""), undo ? 6000 : 9000);
+  };
+  const wait = () => clearTimeout(toastTimer);
   toastBox.replaceChildren(
-    h("div", { class: "toast" }, h("span", { class: "anywhere" }, text),
+    h("div", { class: "toast", onmouseenter: wait, onmouseleave: closeLater, onfocusin: wait, onfocusout: closeLater }, h("span", { class: "anywhere" }, text),
       changed && button("Change category", "link", () => go("Payees", { tab: "Assign categories", payee: changed }), "toast-change"),
       undo && button("Undo", "link", undoLast),
       button("Close", "link", () => toast(""), "toast-close")));
-  // A message with an Undo button stays until the next one.
-  if (!undo) toastTimer = setTimeout(() => toast(""), 9000);
+  closeLater();
 }
 
 async function undoLast() {
