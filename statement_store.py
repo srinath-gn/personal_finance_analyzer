@@ -114,6 +114,7 @@ def read_statement(path):
 
     month_year = statement_period(path)
     if month_year is None:
+        logging.info("No date found on the first page of a PDF.")
         raise StatementError(
             "No statement period",
             f"No statement period was found in {name}. It may not be a bank statement.",

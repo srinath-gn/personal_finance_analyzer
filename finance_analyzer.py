@@ -212,9 +212,9 @@ def extract_statement_folder_name_from_text(header_text):
     # Priority 1:
     # Explicit standard bank-statement phrase.
     statement_period_pattern = (
-        r"kontoauszug\s+vom\s+"
+        r"kontoauszug\s*vom\s*"
         + date_pattern
-        + r"\s+bis\s+"
+        + r"\s*bis\s*"
         + date_pattern
     )
 
@@ -230,7 +230,7 @@ def extract_statement_folder_name_from_text(header_text):
     if not period_match:
         date_range_pattern = (
             date_pattern
-            + r"\s+bis\s+"
+            + r"\s*bis\s*"
             + date_pattern
         )
 
@@ -820,7 +820,12 @@ class GermanBankParser:
 
     def extract_data(self):
         pages = bank_parsers.read_pdf_lines(self.filepath)
-        detected = bank_parsers.detect_statement_bank(pages)
+        # Postbank's own layout has a table header of its own, so it is
+        # recognised even when the letterhead names no bank.
+        detected = (
+            "postbank" if bank_parsers.is_old_postbank(pages)
+            else bank_parsers.detect_statement_bank(pages)
+        )
         self.bank = detected or "deutsche_bank"
 
         if detected is None:
@@ -850,10 +855,22 @@ class GermanBankParser:
                 f"({bank_parsers.SUPPORTED_BANKS[self.bank]} layout)."
             )
 
-        self.df = df
         self.balance_status, self.balance_message = bank_parsers.check_balances(
             df, self.opening_balance, self.closing_balance
         )
+        if df.empty or self.balance_status == "mismatch":
+            # Banks change their layout over the years. Another way of reading
+            # the statement counts only when it matches the printed balances.
+            parsed = bank_parsers.read_unknown_layout(pages)
+            if parsed:
+                logging.info("Read with the general layout; the balances match.")
+                df = parsed.to_dataframe()
+                self.opening_balance = parsed.opening_balance
+                self.closing_balance = parsed.closing_balance
+                self.balance_status, self.balance_message = bank_parsers.check_balances(
+                    df, self.opening_balance, self.closing_balance
+                )
+        self.df = df
 
         # The message holds the account balances. It is shown on screen
         # only; the log keeps the outcome, like the rest of the normal log.
@@ -929,6 +946,12 @@ class GermanBankParser:
 
                 lines = text.split("\n")
 
+                # Until 2021 a page began with 'Auszug Seite IBAN BIC (SWIFT)',
+                # which also ends a table. When a page has its own table
+                # header, reading starts there.
+                if any("buchung" in l.lower() and "valuta" in l.lower() for l in lines):
+                    start_processing = False
+
                 for line in lines:
                     line_lower = line.lower()
 
@@ -941,7 +964,10 @@ class GermanBankParser:
                     # --- PHASE 2: PROCESSING TRANSACTIONS ---
 
                     # Stop at footer / table-end markers
-                    if any(trigger in line_lower for trigger in stop_triggers):
+                    # (a payment can be called 'Übertrag (Überweisung)').
+                    if not re.match(
+                        r"\s*\d{2}\.\d{2}\.\s*\d{2}\.\d{2}\.\D.*[+-]\s?[\d.]+,\d{2}\s*$", line
+                    ) and any(trigger in line_lower for trigger in stop_triggers):
                         start_processing = False
                         break
 

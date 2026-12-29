@@ -249,6 +249,18 @@ class Workspace:
             return f"“{category}” has been created. {payee['name']} has been assigned to it."
         return f"{payee['name']} has been assigned to “{category}”."
 
+    def unassign(self, payee_key):
+        """Take back the user's choice; the standard rules apply again."""
+        with self._lock:
+            payee = self._payee(payee_key)
+            data = self._private()
+            kept = self._without(data, payee)
+            if len(kept) == len(data.get("payees", [])):
+                raise ChangeError(f"You have not assigned a category to {payee['name']}.")
+            data["payees"] = kept
+            self._save_rules(data)
+        return f"Your category for {payee['name']} has been removed."
+
     def _payee(self, payee_key):
         for payee in insights.payee_list(self.ledger):
             if payee["key"] == payee_key:
@@ -256,12 +268,17 @@ class Workspace:
         raise ChangeError("This payee is no longer in your statements.")
 
     @staticmethod
-    def _assign(data, payee, category):
+    def _without(data, payee):
+        """The assigned payees in the private file, without this one."""
         direction, match = payee["key"].split("|", 1)
-        kept = [
+        return [
             p for p in data.get("payees", [])
-            if not (loosen(normalize(p["match"])) == match and p.get("direction") in (direction, "any"))
+            if not (loosen(normalize(p["match"])) == match and p.get("direction", "any") in (direction, "any"))
         ]
+
+    def _assign(self, data, payee, category):
+        direction, match = payee["key"].split("|", 1)
+        kept = self._without(data, payee)
         kept.append({"name": payee["name"], "match": match, "category": category, "direction": direction})
         data["payees"] = kept
 

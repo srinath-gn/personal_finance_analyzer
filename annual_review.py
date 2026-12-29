@@ -192,7 +192,7 @@ def is_statement_pdf(path):
 
 ROW_DATE_PATTERN = re.compile(r"^\s*(\d{1,2})\.(\d{1,2})\.(\d{4})?")
 HEADER_RANGE_PATTERN = re.compile(
-    r"(\d{1,2})\s*\.\s*(\d{1,2})\s*\.\s*(\d{4})\s+bis\s+(\d{1,2})\s*\.\s*(\d{1,2})\s*\.\s*(\d{4})",
+    r"(\d{1,2})\s*\.\s*(\d{1,2})\s*\.\s*(\d{4})\s*bis\s*(\d{1,2})\s*\.\s*(\d{1,2})\s*\.\s*(\d{4})",
     flags=re.IGNORECASE,
 )
 

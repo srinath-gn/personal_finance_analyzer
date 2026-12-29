@@ -173,6 +173,7 @@ footer { margin-top: auto; padding-top: 16px; padding-bottom: 16px; border-top: 
 .queue-item .line { display: flex; gap: 12px; justify-content: space-between; font-size: 17px; font-weight: 600; }
 .queue-item .amount { font-weight: 400; }
 .queue-item .state { display: block; font-size: 15px; margin-top: 2px; }
+.queue-item .change { float: right; font-weight: 600; text-decoration: underline; }
 .assign { flex: 999 1 520px; min-width: 0; padding: 36px clamp(20px, 5vw, 64px) 44px; }
 .assign h2 { font-size: clamp(26px, 3.2vw, 38px); overflow-wrap: anywhere; }
 .assign .facts { margin: 12px 0 26px; font-size: 17px; overflow-wrap: anywhere; }
@@ -187,6 +188,8 @@ input, select { display: block; width: 100%; min-height: 48px; padding: 0 14px; 
 .category-row { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .category-row .who { flex: 3 1 300px; min-width: 0; }
 .category-row .who b { display: block; font-size: 18px; font-weight: 600; }
+.category-row .payees { display: flex; flex-wrap: wrap; gap: 0 18px; align-items: center; }
+.category-row .payees .link { font-weight: 400; min-width: 0; overflow-wrap: anywhere; }
 .category-row .amount { flex: 0 0 96px; }
 .category-row .type { flex: 0 1 210px; }
 .category-row .actions { flex: 0 0 150px; display: flex; gap: 20px; }

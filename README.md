@@ -36,7 +36,7 @@ Both read the same banks and use the same category rules.
 - **Add statements:** drag PDFs or a whole folder into the window, in any order and from any [supported bank](#supported-banks).
 - **Check the result:** each statement is compared with its own closing balance. Unreadable files, differences and missing months are listed.
 - **See insights:** savings, fixed costs, flexible spending and categories for a month, 3, 6 or 9 months, or a year.
-- **Assign categories:** choose a category for a payee once, and it applies to all past and future months. Create, rename and delete categories. The last change can be undone.
+- **Assign categories:** choose a category for a payee once, and it applies to all past and future months. Change or remove a wrong category at any time. Create, rename and delete categories. The last change can be undone.
 - **Choose the colours:** Brand, Navy or Graphite.
 
 To try it without your own data, select **Use example statements** on the first page.
@@ -145,6 +145,7 @@ The bank is recognised automatically from the statement's letterhead (bank name 
 |---|---|---|
 | Deutsche Bank | `Buchung / Valuta` table, `+`/`-` amounts | Real statements |
 | Postbank | Same as Deutsche Bank since Postbank moved to Deutsche Bank's systems in 2023 | Postbank's official sample statement |
+| Postbank until 2023 | `Buchung/Wert`, `Vorgang/Buchungsinformation`, `Soll`, `Haben`, signed amounts | Made-up statement built from public descriptions of the layout |
 | Commerzbank | `Buchungsdatum:` blocks, `zu Ihren Lasten / zu Ihren Gunsten` columns | Made-up statement built from public parser fixtures |
 | ING | `Buchung / Verwendungszweck / Betrag (EUR)`, signed amounts | ING's official sample statement |
 | Volksbank, Raiffeisenbank and other banks on the Atruvia system | `Bu-Tag / Wert / Vorgang`, `S`/`H` after each amount | Made-up statement in the Atruvia layout |
@@ -153,7 +154,7 @@ The bank is recognised automatically from the statement's letterhead (bank name 
 
 No real Sparkasse statement is publicly available, so the Sparkasse parser is built from a synthetic statement only. Check the balance-check message on your first real Sparkasse statement.
 
-Statements from an unrecognised bank are read with the Deutsche Bank layout, as before. If no transactions are found, the PDF goes to `error/` with an explanation that lists the supported banks.
+Statements from an unrecognised bank are read with the Deutsche Bank layout, as before. If that finds nothing or does not match the balances, a general layout is tried, and its result is used only when the payments match the printed balances. If no transactions are found, the PDF goes to `error/` with an explanation that lists the supported banks.
 
 After extracting the transactions, the tool checks them against the statement's own opening and closing balance. When they don't add up, it prints a warning (and logs it) so you can compare the report with the statement. The report is still created.
 

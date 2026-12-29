@@ -30,6 +30,8 @@ const app = {
   tab: "Assign categories",
   payee: null,      // key of the selected payee
   queue: null,      // keys shown in the list of payees
+  after: [],        // keys to go on with after an assignment, in this order
+  changed: null,    // key of the payee whose category was changed last
   everyone: false,  // the list shows every payee, not only open ones
   adding: null,     // {name, type} while a category is created
   renaming: null,   // {name, draft}
@@ -89,11 +91,12 @@ async function call(name, ...values) {
 
 let toastTimer = 0;
 
-function toast(text, undo) {
+function toast(text, undo, changed) {
   clearTimeout(toastTimer);
   if (!text) return toastBox.replaceChildren();
   toastBox.replaceChildren(
     h("div", { class: "toast" }, h("span", { class: "anywhere" }, text),
+      changed && button("Change category", "link", () => go("Payees", { tab: "Assign categories", payee: changed }), "toast-change"),
       undo && button("Undo", "link", undoLast),
       button("Close", "link", () => toast(""), "toast-close")));
   // A message with an Undo button stays until the next one.
@@ -103,6 +106,9 @@ function toast(text, undo) {
 async function undoLast() {
   toast("");
   const result = await call("undo");
+  // Return to the payee whose assignment was undone.
+  if (app.page === "Payees" && app.changed) app.payee = app.changed;
+  app.changed = null;
   if (!result.error) await refresh();
 }
 
@@ -110,8 +116,9 @@ async function undoLast() {
 async function change(name, ...values) {
   const result = await call(name, ...values);
   if (result.error) return false;
+  app.changed = name === "assign" || name === "unassign" ? values[0] : null;
   await refresh();
-  toast(result.message, true);
+  toast(result.message, true, name === "assign" && app.payee !== app.changed && app.changed);
   return true;
 }
 
@@ -538,8 +545,11 @@ function assignTab() {
   // A payee stays in the list after it was assigned, so it can be corrected.
   if (!app.queue) app.queue = payees.filter((payee) => payee.open).map((payee) => payee.key);
   if (app.payee && !app.queue.includes(app.payee)) app.queue = [app.payee, ...app.queue];
-  const listed = payees.filter((payee) => app.everyone || payee.open || app.queue.includes(payee.key));
-  const current = payees.find((payee) => payee.key === app.payee) || listed.find((payee) => payee.open) || listed[0];
+  const listed = payees.filter((payee) => app.everyone || payee.open || payee.broad || app.queue.includes(payee.key));
+  const byKey = (key) => payees.find((payee) => payee.key === key);
+  // After an assignment, go on down the list. Skipped payees come last.
+  const current = byKey(app.payee) || app.after.map(byKey).find((payee) => payee && payee.open) ||
+    listed.find((payee) => payee.open) || byKey(app.changed) || listed[0];
   app.payee = current ? current.key : null;
   const toggle = button(app.everyone ? "Show payees without a category" : `Show all ${payees.length} payees`, "link",
     () => { app.everyone = !app.everyone; if (!app.everyone) app.queue = null; app.payee = null; draw(); }, "everyone");
@@ -547,34 +557,39 @@ function assignTab() {
     h("aside", { class: "queue", "aria-label": "Payees" },
       listed.map((payee) => h("button", { type: "button", class: "queue-item", key: `queue-${payee.key}`, ...pressed(payee === current), onclick: () => { app.payee = payee.key; app.adding = null; toast(""); draw(); } },
         h("span", { class: "line" }, h("span", { class: "anywhere" }, payee.name), h("span", { class: "amount" }, payee.amount)),
-        h("span", { class: "state" }, payee.category, payee.direction === "income" && ", income"))),
+        h("span", { class: "state" }, payee.category, payee.direction === "income" && ", income",
+          !payee.open && h("span", { class: "change" }, "Change")))),
       payees.length > 0 && toggle),
-    h("section", { class: "assign" }, current ? assignForm(current) : h("p", {}, "Every payee has a category. Select “Show all payees” to change one.")));
+    h("section", { class: "assign" }, current ? assignForm(current, listed.map((payee) => payee.key)) : h("p", {}, "Every payee has a category. Select “Show all payees” to change one.")));
 }
 
-function assignForm(payee) {
+function assignForm(payee, shown) {
   const { categories, own_account: ownAccount } = app.data;
   const fitting = categories.filter((category) => category.name !== ownAccount &&
     (category.direction === "any" || category.direction === payee.direction));
   const assign = async (category, type) => {
-    app.payee = null;
-    app.adding = null;
-    const done = await change("assign", payee.key, category, type);
-    if (!done) { app.payee = payee.key; draw(); }
+    const place = shown.indexOf(payee.key);
+    Object.assign(app, { payee: null, adding: null, after: [...shown.slice(place + 1), ...shown.slice(0, place)] });
+    if (!(await change("assign", payee.key, category, type))) { app.payee = payee.key; draw(); }
+    const selected = root.querySelector(".queue-item[aria-pressed=true]");
+    if (selected) selected.scrollIntoView({ block: "nearest" });
   };
   return [
-    h("h2", {}, `Assign a category: ${payee.name}`),
+    h("h2", {}, `${payee.open ? "Assign a category" : "Change the category"}: ${payee.name}`),
     h("div", { class: "facts" },
       h("p", {}, `${plural(payee.count, "payment")}, ${payee.amount} in total.`),
       h("p", { class: "muted small" }, `On the statement: ${payee.example}`),
-      payee.provider && h("p", { class: "muted small" }, "The statement names only the payment provider, not the shop. The category applies to all of these payments.")),
+      !payee.open && h("div", { class: "row" }, h("p", {}, "Current category: ", h("strong", {}, payee.category)),
+        payee.assigned && button("Remove this category", "link", () => change("unassign", payee.key), "unassign")),
+      payee.broad && h("p", {}, `${payee.name} is not a shop, so this category covers payments to different shops. Remove it to see each shop.`),
+      payee.unclear && h("p", {}, "Your bank did not print the shop for this payment. The category applies to this payment only.")),
     app.adding && categoryForm("Create and assign", (name, type) => assign(name, type), payee.direction),
     h("div", { class: "chips" },
       fitting.map((category) => button(category.name, "button", () => assign(category.name), `chip-${category.name}`, pressed(category.name === payee.category))),
       !app.adding && button("New category", "button dashed", () => startAdding(payee.direction))),
     categories.some((category) => category.name === ownAccount) && h("div", { style: "margin-top: 14px" },
       button("Own account, not spending", "link", () => assign(ownAccount))),
-    h("p", { class: "hint" }, `The category applies to all past and future payments ${payee.direction === "income" ? "from" : "to"} ${payee.name}. It is stored in your private categories on this computer.`),
+    !payee.unclear && h("p", { class: "hint" }, `The category applies to all past and future payments ${payee.direction === "income" ? "from" : "to"} ${payee.name}. It is stored in your private categories on this computer.`),
   ];
 }
 
@@ -628,7 +643,15 @@ function categoryRow(category) {
     app.renaming = null;
     if (!(await change("rename_category", name, draft))) { app.renaming = { name, draft }; draw(); }
   };
-  const who = payees.length > 6 ? `${payees.slice(0, 6).join(", ")} and ${payees.length - 6} more` : payees.join(", ") || "No payees yet";
+  const open = app.opened === name;
+  const listed = open ? payees : payees.slice(0, 6);
+  // Each name leads to its categories, so a wrong one can be corrected.
+  const who = payees.length ? [
+    listed.map((payee) => payee.key
+      ? button(payee.name, "link", () => { app.tab = "Assign categories"; app.payee = payee.key; draw(); window.scrollTo(0, 0); }, `of-${name}-${payee.key}`, { title: "Change the category" })
+      : h("span", {}, payee.name)),
+    payees.length > listed.length && button(`Show all ${payees.length}`, "link", () => { app.opened = name; draw(); }, `more-${name}`),
+  ] : "No payees yet";
   return h("div", { class: "category-row" },
     editing
       ? h("div", { class: "who fields", style: "margin: 0" },
@@ -636,7 +659,7 @@ function categoryRow(category) {
             h("input", { type: "text", key: "rename", maxlength: 40, value: app.renaming.draft,
               oninput: (event) => { app.renaming.draft = event.target.value; }, onkeydown: (event) => { if (event.key === "Enter") save(); } })),
           button("Save", "button primary", save), button("Cancel", "link", () => { app.renaming = null; draw(); }, "cancel-rename"))
-      : h("div", { class: "who" }, h("b", { class: "anywhere" }, name), h("span", { class: "muted small anywhere" }, who)),
+      : h("div", { class: "who" }, h("b", { class: "anywhere" }, name), h("span", { class: "payees muted small anywhere" }, who)),
     h("span", { class: "amount" }, category.amount),
     h("span", { class: "type" }, typeSelect(category.direction === "income" ? ["income", "neutral"] : ["fixed", "flexible", "neutral"],
       category.type, (type) => change("set_category_type", name, type), `type-${name}`, `Type of ${name}`)),

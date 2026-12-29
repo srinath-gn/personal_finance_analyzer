@@ -261,6 +261,10 @@ class Api:
         return {"message": self._current.assign(payee_key, category, new_type)}
 
     @answer
+    def unassign(self, payee_key):
+        return {"message": self._current.unassign(payee_key)}
+
+    @answer
     def create_category(self, name, kind):
         return {"message": self._current.create_category(name, kind)}
 

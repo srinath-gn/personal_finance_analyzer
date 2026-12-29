@@ -14,7 +14,7 @@ import pandas as pd
 
 from annual_review import eur, month_label, select_statements
 from categorizer import FIXED, OTHER
-from payees import name_payees, names_only_provider
+from payees import is_no_payee, name_payees
 
 MONTHS = [
     "January", "February", "March", "April", "May", "June",
@@ -147,15 +147,15 @@ def build_ledger(store, rules, payee_names=None):
 
 
 def add_payees(transactions, rules, payee_names):
-    """Add the columns Direction, Payee, Match and Provider."""
+    """Add the columns Direction, Payee, Match, Unclear and Assigned."""
     transactions["Direction"] = [
         "income" if amount > 0 else "expense" for amount in transactions["Amount"]
     ]
-    names, matches, provider = ({}, {}, {})
+    names, matches, unclear, assigned = {}, {}, {}, set()
     for _, group in transactions.groupby("Direction"):
         for index, payee in zip(group.index, name_payees(group["Description"])):
             names[index], matches[index] = payee.name, payee.match
-            provider[index] = bool(payee.match) and names_only_provider(payee, rules.payment_wrappers)
+            unclear[index] = payee.unclear
 
     # A payee the user has assigned keeps the name and words of that rule.
     for index, matched_by, keyword in zip(
@@ -163,10 +163,12 @@ def add_payees(transactions, rules, payee_names):
     ):
         if matched_by == "private" and keyword in payee_names:
             names[index], matches[index] = payee_names[keyword], keyword
+            assigned.add(index)
 
     transactions["Payee"] = [names[i] for i in transactions.index]
     transactions["Match"] = [matches[i] for i in transactions.index]
-    transactions["Provider"] = [provider[i] for i in transactions.index]
+    transactions["Unclear"] = [unclear[i] for i in transactions.index]
+    transactions["Assigned"] = [i in assigned for i in transactions.index]
 
 
 def label_category(name):
@@ -494,7 +496,11 @@ def payee_list(ledger):
             "amount": eur(total),
             "category": label_category(category),
             "open": category == OTHER,
-            "provider": bool(rows["Provider"].iloc[0]) and category == OTHER,
+            "assigned": bool(rows["Assigned"].iloc[0]),
+            # The statement prints no payee for this payment.
+            "unclear": bool(rows["Unclear"].iloc[0]) and not is_no_payee(match),
+            # A category the user gave to all payments of a provider or city.
+            "broad": bool(rows["Assigned"].iloc[0]) and is_no_payee(match),
             "example": rows["Description"].iloc[-1],
         })
     return sorted(result, key=lambda p: (-p["sum"], p["name"]))
@@ -517,8 +523,11 @@ def category_list(ledger, rules, own_names):
         payees, total = [], 0.0
         if not rows.empty:
             mine = rows[rows["Sub-Group"] == category.name]
-            sums = mine.groupby("Payee")["Abs_Amount"].sum().sort_values(ascending=False)
-            payees = list(sums.index)
+            sums = mine.groupby(["Direction", "Match", "Payee"])["Abs_Amount"].sum()
+            payees = [
+                {"key": f"{direction}|{match}" if match else None, "name": name}
+                for direction, match, name in sums.sort_values(ascending=False).index
+            ]
             total = float(mine.loc[mine["Year"] == year, "Abs_Amount"].sum())
         result.append({
             "name": category.name,

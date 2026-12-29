@@ -14,10 +14,12 @@ from pathlib import Path
 from unittest import mock
 
 import app
+import example_statements
 import insights
-from categorizer import RuleConfigError, RuleSet
+import statement_store
+from categorizer import RuleConfigError, RuleSet, loosen, normalize
 from example_statements import EXAMPLE_TODAY, write_examples
-from payees import UNNAMED, name_payees
+from payees import UNNAMED, is_no_payee, name_payees
 from statement_store import DuplicateStatement, StatementError, StatementStore
 from workspace import ChangeError, Workspace
 
@@ -50,6 +52,46 @@ class PayeeNameTests(unittest.TestCase):
 
     def test_shop_behind_the_provider(self):
         self.assertEqual(self.name("PayPal Europe Ihr Einkauf bei Klangwerk Shop").match, "klangwerk shop")
+
+    def test_merchant_instead_of_the_payment_provider(self):
+        for text, name in {
+            "SEPA Lastschrifteinzug von Klarna Bank AB / Purchase at Klangwerk RTE-1234567 "
+            "Gläubiger-ID SE00ZZZ000 Mand-ID AB12": "Klangwerk",
+            "Lastschrift KLARNA BANK AB (PUBL) Zahlung an Hofladen GmbH & Co KG. Rechnung 1": "Hofladen",
+            "Kartenzahlung / SumUp.Cafe Beispiel//Muenchen/DE 24-01-2026 T13:55:21": "Cafe Beispiel",
+            "Kartenzahlung SUMUP *BLUMEN ARNOLD MUNCHEN": "Blumen Arnold",
+            "Kartenzahlung / Zettle..Pinsa Beispiel//Muenchen/DE": "Pinsa Beispiel",
+            "PayPal (Europe) S.a r.l. et Cie, S.C.A. / 104 PP.50.PP. KLANGWERK, 104 PAYPAL": "Klangwerk",
+        }.items():
+            payee = self.name(text)
+            self.assertEqual((payee.name, payee.unclear), (name, False), text)
+
+    def test_a_city_is_not_a_payee(self):
+        self.assertEqual(self.name("Kartenzahlung / 729HOFLADEN//MUNCHEN/DE 23-01-2026").name, "Hofladen")
+        self.assertEqual(self.name("Kartenzahlung MUNCHEN 4711 BLUMEN ARNOLD").name, "Blumen Arnold")
+        self.assertEqual(self.name("Lastschrift STADTWERKE MÜNCHEN Strom").name, "Stadtwerke München")
+        # A city that is not in the list, known from other card payments.
+        names = name_payees(["Kartenzahlung Kuh Bar//Musterstadt/DE", "Kartenzahlung MUSTERSTADT 12 KIOSK"])
+        self.assertEqual([p.name for p in names], ["Kuh Bar", "Kiosk"])
+
+    def test_payments_without_a_printed_shop_stay_separate(self):
+        texts = [
+            "Lastschrift Klarna Bank AB (publ) / 8412345678 Gläubiger-ID SE00ZZZ000",
+            "Lastschrift Klarna Bank AB (publ) / 8499999999 SE00ZZZ000",
+            "Kartenzahlung / SumUp//Muenchen/DE 24-01-2026T13:55:21 Kartennr. 1",
+        ]
+        payees = name_payees(texts)
+        self.assertEqual(payees[0].name, "Klarna, 8412345678")
+        self.assertEqual(len({p.match for p in payees}), 3)
+        for text, payee in zip(texts, payees):
+            self.assertTrue(payee.unclear)
+            self.assertIn(f" {payee.match} ", f" {loosen(normalize(text))} ")
+
+    def test_rules_that_name_no_payee(self):
+        for match in ("klarna bank", "munchen", "sumup", "paypal europe"):
+            self.assertTrue(is_no_payee(match), match)
+        for match in ("stadtwerke münchen", "klarna bank ab publ 8412345678", "klangwerk"):
+            self.assertFalse(is_no_payee(match), match)
 
     def test_no_name(self):
         self.assertEqual(self.name("Lastschrift 123456"), UNNAMED)
@@ -98,6 +140,86 @@ class PrivateRulesTests(unittest.TestCase):
         ):
             with self.subTest(private), self.assertRaises(RuleConfigError):
                 self.rules(**private)
+
+
+def table_page(*rows):
+    """One PDF page from (text, amount) rows, amounts right-aligned."""
+    page, y = [], 790
+    for text, amount in rows:
+        page.append(example_statements._text(50, y, text))
+        if amount:
+            page.append(example_statements._amount(y, amount))
+        y -= 15
+    return page
+
+
+class OlderLayoutTests(unittest.TestCase):
+    """Layouts used before Deutsche Bank and Postbank shared one in 2023."""
+
+    def read(self, *pages):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "statement.pdf"
+            example_statements.write_pdf(path, list(pages))
+            return quiet(statement_store.read_statement, path)
+
+    def test_postbank(self):
+        header = ("Auszug Jahr Seite von IBAN Alter Kontostand", None)
+        table = ("Buchung/Wert Vorgang/Buchungsinformation Soll Haben", None)
+        record = self.read(
+            table_page(
+                ("Kontoauszug: Postbank Giro plus vom 31.12.2022 bis 31.01.2023", None),
+                header, ("001 2023 1 2 DE00 0000 0000 0000 0000 00", "EUR + 1.000,00"), table,
+                ("30.12./02.01. Gutschrift", "+ 980,00"), ("Arbeitgeber Beispiel", None),
+                ("03.01./03.01. Kartenzahlung", "- 20,50"), ("SumUp.Cafe Beispiel//Muenchen/DE", None),
+            ),
+            table_page(
+                header, ("001 2023 2 2 DE00 0000 0000 0000 0000 00", "EUR + 1.000,00"), table,
+                ("04.01./04.01. SEPA Lastschrift", "- 59,50"), ("Stadtwerke Musterstadt", None),
+                ("Kontonummer BLZ Summe Zahlungseingänge", None), ("000 000 000 370 110 00", "EUR + 980,00"),
+                ("Zinssatz für geduldete Überziehung Anlage Neuer Kontostand", None),
+                ("10,40 % 1", "EUR + 1.900,00"),
+            ),
+        )
+        self.assertEqual(record["bank"], "Postbank (until 2023)")
+        self.assertEqual((record["year"], record["month"], record["balance"]), (2023, 1, "ok"))
+        self.assertEqual(record["transactions"], [
+            ["30.12.2022", "Gutschrift Arbeitgeber Beispiel", 980.0],
+            ["03.01.2023", "Kartenzahlung SumUp.Cafe Beispiel//Muenchen/DE", -20.5],
+            ["04.01.2023", "SEPA Lastschrift Stadtwerke Musterstadt", -59.5],
+        ])
+
+    def test_deutsche_bank_with_the_bic_in_the_page_header(self):
+        header = ("Auszug Seite IBAN BIC (SWIFT) Alter Saldo per 30.09.2021", None)
+        table = ("Buchung Valuta Vorgang Soll Haben", None)
+        record = self.read(
+            table_page(
+                ("Deutsche Bank", None), ("Kontoauszug vom 30.09.2021 bis 29.10.2021", None),
+                header, ("1 1/2 DE00 0000 0000 0000 0000 00 DEUTDEDBXXX", "EUR + 100,00"), table,
+                ("21.10. 21.10. Übertrag (Überweisung) von", "+ 1.000,00"), ("2021 2021 M. Beispiel", None),
+                ("22.10. 22.10. Kartenzahlung", "- 10,00"), ("2021 2021 HOFLADEN//Musterstadt/DE", None),
+            ),
+            table_page(
+                ("Auszug Seite IBAN BIC (SWIFT)", None), ("1 2/2 DE00 0000 0000 0000 0000 00 DEUTDEDBXXX", None),
+                table, ("25.10. 25.10. Kartenzahlung", "- 5,00"), ("2021 2021 KIOSK//Musterstadt/DE", None),
+                ("Neuer Saldo", "EUR + 1.085,00"),
+            ),
+        )
+        self.assertEqual(record["balance"], "ok")
+        self.assertEqual([row[2] for row in record["transactions"]], [1000.0, -10.0, -5.0])
+
+    def unknown(self, closing):
+        return self.read(table_page(
+            ("Beispielbank", None), ("Kontoauszug vom 01.03.2022 bis 31.03.2022", None),
+            ("Alter Kontostand", "100,00"), ("Datum Text Betrag", None),
+            ("02.03.2022 Kiosk Beispiel", "10,00-"), ("05.03.2022 Gutschrift", "50,00+"),
+            ("Neuer Kontostand", closing),
+        ))
+
+    def test_unknown_layout_counts_only_when_the_balances_match(self):
+        self.assertEqual([row[2] for row in self.unknown("140,00")["transactions"]], [-10.0, 50.0])
+        with self.assertRaises(StatementError) as caught:
+            self.unknown("141,00")
+        self.assertEqual(caught.exception.label, "No payments found")
 
 
 class ExampleCase(unittest.TestCase):
@@ -257,6 +379,35 @@ class CategoryChangeTests(ExampleCase):
         self.workspace.assign(key, "Dining")
         self.workspace.assign(key, "Groceries")
         self.assertEqual([p["category"] for p in self.saved_rules()["payees"]], ["Groceries"])
+
+    def test_a_wrong_category_can_be_removed_later(self):
+        first, second = self.payee("Hofladen Meier"), self.payee("Edeka Center")
+        self.workspace.assign(first["key"], "Dining")
+        self.workspace.assign(second["key"], "Dining")
+        self.assertTrue(self.payee("Hofladen Meier")["assigned"])
+        self.workspace.unassign(first["key"])
+        self.assertTrue(self.payee("Hofladen Meier")["open"])
+        self.workspace.unassign(second["key"])
+        self.assertEqual(self.payee("Edeka Center")["category"], "Groceries")
+        with self.assertRaises(ChangeError):
+            self.workspace.unassign(second["key"])
+
+    def test_a_category_for_a_whole_provider_is_shown_as_such(self):
+        record = json.loads(json.dumps(next(iter(self.workspace.store.records.values()))))
+        record.update(id="klarna", transactions=[
+            [f"0{day}.{record['month']:02d}.{record['year']}", f"Lastschrift Klarna Bank AB / Purchase at {shop}", -10.0]
+            for day, shop in enumerate(("Klangwerk", "Blumenhaus"), start=1)
+        ])
+        self.workspace.store.remove_all()
+        self.workspace.store.restore(record)
+        self.workspace.private_rules_file.parent.mkdir(parents=True, exist_ok=True)
+        self.workspace.private_rules_file.write_text(json.dumps({"version": 1, "merchants": [], "payees": [
+            {"name": "Klarna Bank", "match": "klarna bank", "category": "Shopping", "direction": "expense"},
+        ]}), encoding="utf-8")
+        (payee,) = self.workspace.payees()["payees"]
+        self.assertTrue(payee["broad"])
+        self.workspace.unassign(payee["key"])
+        self.assertEqual({p["name"] for p in self.workspace.payees()["payees"]}, {"Klangwerk", "Blumenhaus"})
 
     def test_every_payee_can_be_assigned(self):
         for payee in self.workspace.payees()["payees"]:

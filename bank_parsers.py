@@ -13,6 +13,9 @@ transactions can be checked against the bank's own totals.
 Supported layouts:
     deutsche_bank  Deutsche Bank, and Postbank since its 2023 move to
                    Deutsche Bank's systems ("Buchung / Valuta", +/- amounts)
+    postbank       Postbank until its 2023 move ("Buchung/Wert | Vorgang/
+                   Buchungsinformation | Soll | Haben", signed amounts).
+                   Built from published descriptions of the layout only.
     commerzbank    Commerzbank ("Buchungsdatum:" blocks, "zu Ihren Lasten /
                    zu Ihren Gunsten" columns, trailing minus for debits)
     ing            ING ("Buchung / Verwendungszweck / Betrag (EUR)",
@@ -37,6 +40,7 @@ import pandas as pd
 
 SUPPORTED_BANKS = {
     "deutsche_bank": "Deutsche Bank / Postbank",
+    "postbank": "Postbank (until 2023)",
     "sparkasse": "Sparkasse",
     "commerzbank": "Commerzbank",
     "ing": "ING",
@@ -390,7 +394,7 @@ def statement_end_date(text):
     date_pattern = r"(\d{1,2})\.(\d{1,2})\.(\d{4})"
 
     candidates = [
-        rf"{date_pattern}\s+bis\s+{date_pattern}",
+        rf"{date_pattern}\s*bis\s*{date_pattern}",
         rf"neuer\s+kontostand\s+vom\s+{date_pattern}",
         rf"kontoauszug\s+vom\s+{date_pattern}",
         rf"erstellt\s+am\s+{date_pattern}",
@@ -777,7 +781,151 @@ def parse_sparkasse(pages, header_text=""):
     return _finish("sparkasse", transactions, _flatten(pages))
 
 
+# --- Postbank (layout until 2023) and unknown layouts ------------------------
+
+POSTBANK_TABLE = re.compile(r"^buchung\s*/?\s*wert\s*vorgang\s*/\s*buchungsinformation", re.IGNORECASE)
+POSTBANK_TX = re.compile(
+    rf"^(?P<booking>\d{{2}}\.\d{{2}}\.)\s*[/ ]\s*\d{{2}}\.\d{{2}}\.\s*"
+    rf"(?P<desc>.*?)\s*(?P<amount>[+-]?\s?{AMOUNT_CORE})$"
+)
+# The totals under the table, and the lines at the foot of a page.
+POSTBANK_STOP = re.compile(
+    r"^(kontonummer\s+blz|summe\s+zahlungs|dispositionskredit\s+zins|kontokorrentkredit\s+summe"
+    r"|eingeräumte\s+kontoüberziehung|zinssatz\s+für|(anlagen?\s+)?neuer\s+kontostand"
+    r"|auszug\s+(jahr\s+)?seite|seite\s+\d|bic\s*\(swift\)"
+    r"|postbank\b.*(niederlassung|\bag\b)|wichtige\s+hinweise)",
+    re.IGNORECASE,
+)
+
+
+def is_old_postbank(pages):
+    return any(POSTBANK_TABLE.match(normalize(line.text)) for page in pages for line in page)
+
+
+def _balance_below(lines, label, last=False):
+    """
+    The balance printed on or under the line with `label`. That line also
+    holds other columns ('10,40 %  1  EUR + 512,30'), so the amount after
+    'EUR' counts, otherwise the last one that is no percentage.
+    """
+    found = None
+    for index, line in enumerate(lines):
+        text = normalize(line.text)
+        if label not in text.lower():
+            continue
+        candidates = [text[text.lower().index(label) + len(label):]]
+        candidates += [normalize(l.text) for l in lines[index + 1:index + 3]]
+        for candidate in candidates:
+            if POSTBANK_TX.match(candidate):
+                break
+            amounts = re.findall(rf"EUR\s*([+-]?\s?{AMOUNT_CORE})", candidate) or re.findall(
+                rf"([+-]?\s?{AMOUNT_CORE})(?!\s*%|\d)", candidate
+            )
+            if amounts:
+                found = parse_german_amount(amounts[-1])
+                break
+        if found is not None and not last:
+            return found
+    return found
+
+
+def parse_postbank(pages, header_text=""):
+    """
+    Postbank until its 2023 move: '02.03./02.03. Gutschrift + 980,00', then
+    the payee and the purpose on the lines below. When an amount has no
+    sign, its column decides: under 'Soll' is money out.
+    """
+    end_date = statement_end_date(header_text)
+    transactions = []
+    started = False
+
+    for page in pages:
+        active = False
+        debit_x1 = credit_x1 = None
+
+        for line in page:
+            text = normalize(line.text)
+            if POSTBANK_TABLE.match(text):
+                started = active = True
+                for word in line.words:
+                    if word.text.lower() == "soll":
+                        debit_x1 = word.x1
+                    elif word.text.lower() == "haben":
+                        credit_x1 = word.x1
+                continue
+
+            match = POSTBANK_TX.match(text) if started else None
+            if match:
+                active = True
+                printed = match.group("amount")
+                amount = parse_german_amount(printed)
+                if printed[0] not in "+-" and debit_x1 is not None and credit_x1 is not None:
+                    right = line.words[-1].x1
+                    if abs(right - debit_x1) < abs(right - credit_x1):
+                        amount = -amount
+                transactions.append(
+                    {
+                        "Date": infer_year(match.group("booking"), end_date),
+                        "Description": match.group("desc"),
+                        "Amount": amount,
+                    }
+                )
+            elif POSTBANK_STOP.match(text):
+                active = False
+            elif active and transactions:
+                transactions[-1]["Description"] += " " + text
+
+    lines = _flatten(pages)
+    return _finish(
+        "postbank", transactions, lines,
+        _balance_below(lines, "alter kontostand"),
+        _balance_below(lines, "neuer kontostand", last=True),
+    )
+
+
+GENERAL_TX = re.compile(
+    rf"^(?P<date>\d{{2}}\.\d{{2}}\.(?:\d{{4}}|\d{{2}}(?=\s))?)\s*(?:[/ ]\s*\d{{2}}\.\d{{2}}\.(?:\d{{4}}|\d{{2}}(?=\s))?)?\s*"
+    rf"(?P<desc>.*?)\s*(?P<amount>[+-]?\s?{AMOUNT_CORE}\s?[+-]?\s?[SH]?)$"
+)
+BALANCE_LINE = re.compile(r"\b(saldo|kontostand)\b", re.IGNORECASE)
+
+
+def read_unknown_layout(pages):
+    """
+    Read lines of the form 'date (date) text amount' in any layout.
+
+    Returns a ParsedStatement only when the payments add up to the printed
+    balances. Otherwise None: a guess must not look like a correct result.
+    """
+    header_text = "\n".join(line.text for line in pages[0]) if pages else ""
+    end_date = statement_end_date(header_text)
+    transactions = []
+    for line in _flatten(pages):
+        text = normalize(line.text)
+        match = GENERAL_TX.match(text)
+        if match and not BALANCE_LINE.search(match.group("desc")):
+            day = match.group("date")
+            if len(day) == 8:
+                day = f"{day[:6]}20{day[6:]}"
+            transactions.append(
+                {
+                    "Date": day if len(day) == 10 else infer_year(day, end_date),
+                    "Description": match.group("desc"),
+                    "Amount": parse_german_amount(match.group("amount")),
+                }
+            )
+        elif transactions and not BALANCE_LINE.search(text) and len(transactions[-1]["Description"]) < 300:
+            transactions[-1]["Description"] += " " + text
+
+    if not transactions:
+        return None
+    parsed = _finish("unknown", transactions, _flatten(pages))
+    status, _ = check_balances(parsed.to_dataframe(), parsed.opening_balance, parsed.closing_balance)
+    return parsed if status == "ok" else None
+
+
 PARSERS = {
+    "postbank": parse_postbank,
     "sparkasse": parse_sparkasse,
     "commerzbank": parse_commerzbank,
     "ing": parse_ing,
