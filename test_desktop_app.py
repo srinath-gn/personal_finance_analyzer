@@ -369,6 +369,17 @@ class UnreadPdfTests(unittest.TestCase):
                     self.assertEqual(ledger.partial, {})
                     self.assertEqual(ledger.transactions["Amount"].sum(), -35.0)
 
+    def test_month_that_ends_on_a_weekend_is_complete(self):
+        for end, expected in (("2024-08-30", {}), ("2024-08-29", {(2024, 8): (29, 31)})):
+            with self.subTest(end):
+                store = StatementStore(self.path.parent / end)
+                for month, period, day in ((8, ["2024-08-01", end], "20.08.2024"), (9, ["2024-09-01", "2024-09-30"], "01.09.2024")):
+                    store.restore({"format": 1, "id": f"m{month}", "name": f"{month}.pdf", "path": None, "bank": "Deutsche Bank",
+                                   "month": month, "year": 2024, "period": period, "added": "2026-12-30T10:00:00", "balance": "ok",
+                                   "opening": 0, "closing": 0, "difference": None, "transactions": [[day, "KIOSK", -5.0]]})
+                ledger = insights.build_ledger(store, RuleSet.from_files(PUBLIC_RULES))
+                self.assertEqual((ledger.partial, ledger.not_used), (expected, {}))
+
     def test_period_in_the_header(self):
         for header in ("vom 31.12.2023 bis 31.01.2024", "vom 3 1.12.2023 b is 3 1.0 1.2024", "vom31.12.2023bis31.01.2024",
                        "vom 31.12.2023 Kontoinhaber 31.01.2024"):

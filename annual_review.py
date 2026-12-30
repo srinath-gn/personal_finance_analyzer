@@ -26,6 +26,7 @@ from setup_check import require_setup
 require_setup()
 
 import pandas as pd
+from dateutil.easter import easter
 
 from categorizer import RuleConfigError, RuleSet
 from finance_analyzer import (
@@ -283,6 +284,14 @@ def month_days(month, year):
 
 def days_between(start, end):
     return [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
+
+
+def is_booking_day(day):
+    """False for weekends and holidays on which German banks book nothing."""
+    good_friday = easter(day.year) - timedelta(days=2)
+    return day.weekday() < 5 and (day.month, day.day) != (12, 31) and day not in (
+        good_friday, good_friday + timedelta(days=3)
+    )
 
 
 def is_numbered_copy(path):
@@ -745,7 +754,11 @@ def select_statements(sources, rules, year):
         start, end = month_days(month, year)
         days = days_between(start, end)
         owned = [d for d in days if d in covered_by]
-        if len(owned) < len(days) and all(covered_by[d].from_header for d in owned):
+        # A statement ends on the last booking day: 30.08.2024 was a Friday,
+        # and the bank books payments of the weekend on the next working day.
+        last_booking = max(d for d in days if is_booking_day(d))
+        missing = [d for d in days if d not in covered_by and d <= last_booking]
+        if missing and all(covered_by[d].from_header for d in owned):
             partial.append((month, len(owned), len(days)))
 
     transactions = chosen_rows
