@@ -5,7 +5,7 @@
  * inserted as text, never as HTML.
  */
 
-const SPANS = { Month: "One month", "3M": "3 months", "6M": "6 months", "9M": "9 months", Year: "One year" };
+const SPANS = { Month: "One month", Quarter: "Three months, for example January to March", Year: "January to December" };
 const PAGES = ["Statements", "Insights", "Payees", "Preferences"];
 const COLOURS = ["var(--slate)", "var(--accent)", "var(--purple)", "var(--accent-2)", "var(--grey)"];
 const REST_COLOUR = "var(--lavender)";
@@ -433,8 +433,10 @@ function insightsPage() {
       h("p", { class: "sub" }, view.subtitle),
       view.has_data && partsBar(view),
       view.tiles.length > 0 && h("div", { style: "margin-top: 30px" },
-        h("p", { style: "font-weight: 600" }, "Select a month for details. Amounts show savings."),
-        h("div", { class: "tiles" }, view.tiles.map(monthTile)))),
+        h("p", { style: "font-weight: 600" }, `Select a ${app.span === "Year" ? "quarter or a month" : "month"} for details. Amounts show savings.`),
+        app.span === "Year"
+          ? h("div", { class: "quarters" }, [0, 3, 6, 9].map((first) => quarter(view.tiles.slice(first, first + 3), first / 3 + 1)))
+          : h("div", { class: "tiles" }, view.tiles.map(monthTile)))),
     view.alerts.length > 0 && h("section", { class: "alerts pad", "aria-label": "Action required" },
       h("h2", {}, "Action required"), h("div", { class: "cards" }, view.alerts.map(alertCard))),
     view.has_data
@@ -460,6 +462,15 @@ function partsBar(view) {
     h("p", { class: "foot" },
       `Shares of income (${view.income}). Fixed costs are categories marked as fixed, standing orders and recurring direct debits. ${view.neutral}`),
   ];
+}
+
+/* Three months of the year view under a heading that opens the quarter. */
+function quarter(tiles, number) {
+  const open = tiles.filter((tile) => tile.state === "covered").pop();
+  return h("div", { class: "quarter" },
+    h("button", { type: "button", key: `quarter-${number}`, disabled: !open, "aria-label": `Open quarter ${number}, ${tiles[0].name} to ${tiles[2].name}`, onclick: () => showPeriod("Quarter", open.key) },
+      `Q${number}`, open && icon("right")),
+    h("div", { class: "tiles" }, tiles.map(monthTile)));
 }
 
 function monthTile(tile) {

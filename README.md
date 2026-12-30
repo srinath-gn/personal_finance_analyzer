@@ -35,7 +35,7 @@ Both read the same banks and use the same category rules.
 
 - **Add statements:** drag PDFs or a whole folder into the window, in any order and from any [supported bank](#supported-banks).
 - **Check the result:** each statement is compared with its own closing balance. Unreadable files, differences and missing months are listed.
-- **See insights:** savings, fixed costs, flexible spending and categories for a month, 3, 6 or 9 months, or a year.
+- **See insights:** savings, fixed costs, flexible spending and categories for a month, a quarter or a year.
 - **Assign categories:** choose a category for a payee once, and it applies to all past and future months. Change or remove a wrong category at any time. Create, rename and delete categories. The last change can be undone.
 - **Choose the colours:** Brand, Navy or Graphite.
 

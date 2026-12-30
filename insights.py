@@ -1,6 +1,6 @@
 """
 The figures behind the desktop app: the payments of all statements, and the
-month, 3, 6, 9 month and year views calculated from them.
+month, quarter and year views calculated from them.
 
 The method is that of the year-end review: each day is taken from exactly
 one statement, own-account transfers are neutral, and categories always use
@@ -20,7 +20,7 @@ MONTHS = [
     "January", "February", "March", "April", "May", "June",
     "July", "August", "September", "October", "November", "December",
 ]
-SPANS = {"Month": 1, "3M": 3, "6M": 6, "9M": 9, "Year": 12}
+SPANS = {"Month": 1, "Quarter": 3, "Year": 12}
 NO_CATEGORY = "No category"
 COLOURED_CATEGORIES = 5
 
@@ -186,11 +186,10 @@ def label_category(name):
 
 
 def period_of(span, month):
-    """All months of the period of `span` that holds `month` (or comes closest)."""
+    """All months of the period of `span` that holds `month`."""
     length = SPANS[span]
     year, number = month
-    last_block = 12 // length - 1
-    start = min((number - 1) // length, last_block) * length + 1
+    start = (number - 1) // length * length + 1
     return [(year, m) for m in range(start, start + length)]
 
 
@@ -207,8 +206,6 @@ def neighbour(ledger, span, month, step):
         outside = [m for m in months if m > current[-1]]
     for candidate in outside:
         period = period_of(span, candidate)
-        if period == current:
-            continue  # October to December have no 9-month period of their own
         inside = [m for m in months if m in period]
         with_data = [m for m in inside if m in ledger.covered]
         return month_key((with_data or inside)[-1])
@@ -248,7 +245,7 @@ def period_label(span, period):
         return f"{MONTHS[first - 1]} {year}"
     if span == "Year":
         return str(year)
-    return f"{MONTHS[first - 1]} to {MONTHS[period[-1][1] - 1]} {year}"
+    return f"Q{(first + 2) // 3} {year}, {MONTHS[first - 1]} to {MONTHS[period[-1][1] - 1]}"
 
 
 def month_names(months):
@@ -262,7 +259,7 @@ def heading(span, period, figures, to_date):
     elif span == "Year":
         when = f"in {year}" + (" to date" if to_date else "")
     else:
-        when = f"from {MONTHS[first - 1]} to {MONTHS[period[-1][1] - 1]}"
+        when = f"in Q{(first + 2) // 3} {year}"
     if figures["savings"] < 0:
         return f"Spending above income {when}: {whole_eur(-figures['savings'])}"
     return f"Savings {when}: {whole_eur(figures['savings'])}"

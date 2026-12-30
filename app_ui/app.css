@@ -118,7 +118,7 @@ footer { margin-top: auto; padding-top: 16px; padding-bottom: 16px; border-top: 
 .insights-head { padding-bottom: 36px; }
 .insights-head h1 { margin: 34px 0 10px; }
 .insights-head .sub { font-size: 18px; color: var(--near-white); max-width: 44em; }
-.period { min-width: 142px; text-align: center; font-weight: 600; }
+.period { min-width: 236px; text-align: center; font-weight: 600; }
 .arrow { width: 44px; height: 44px; padding: 0; border: 2px solid var(--lavender); border-radius: 8px; background: transparent; display: inline-flex; align-items: center; justify-content: center; }
 .parts { display: flex; gap: 3px; border-radius: 10px; overflow: hidden; margin-top: 26px; }
 .part { min-width: 0; padding: 16px 18px 18px; color: var(--ink); background: var(--accent); }
@@ -136,6 +136,11 @@ footer { margin-top: auto; padding-top: 16px; padding-bottom: 16px; border-top: 
 .tile .box span { display: block; background: var(--accent); }
 .tile.covered .box { border: 0; background: var(--lavender); }
 .tile .month { display: block; font-weight: 600; margin-top: 8px; }
+.quarters { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 22px 26px; margin-top: 14px; }
+.quarter > button { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 44px; padding: 0 2px; border: 0; border-bottom: 2px solid var(--lavender); background: transparent; color: #ffffff; font-weight: 700; font-size: 18px; text-align: left; }
+.quarter > button:not(:disabled):hover { background: var(--dark); }
+.quarter > button:disabled { opacity: .6; }
+.quarter .tile { flex: 1 1 0; min-width: 0; }
 .tile .value { display: block; font-size: 15px; color: var(--near-white); }
 .alerts { background: var(--peach); padding-top: 28px; padding-bottom: 32px; }
 .alerts .cards { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 18px; }

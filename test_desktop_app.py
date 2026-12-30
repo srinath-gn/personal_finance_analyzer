@@ -524,7 +524,7 @@ class InsightTests(ExampleCase):
         year = spending("Year", None)
         months = [f"2026-{m:02d}" for m in range(1, 12) if m != 6]
         self.assertAlmostEqual(sum(spending("Month", m) for m in months), year, 2)
-        self.assertAlmostEqual(sum(spending("3M", months[i]) for i in (0, 3, 5, 8)), year, 2)
+        self.assertAlmostEqual(sum(spending("Quarter", months[i]) for i in (0, 3, 5, 8)), year, 2)
 
     def test_year_tiles_and_alerts(self):
         view = self.workspace.view("Year", None)
@@ -540,8 +540,8 @@ class InsightTests(ExampleCase):
 
         self.assertEqual(view("Month", None), ("November 2026", "2026-10", None))
         self.assertEqual(view("Month", "2026-05"), ("May 2026", "2026-04", "2026-06"))
-        self.assertEqual(view("3M", "2026-11"), ("October to December 2026", "2026-09", None))
-        self.assertEqual(view("9M", "2026-11"), ("January to September 2026", None, None))
+        self.assertEqual(view("Quarter", "2026-11"), ("Q4 2026, October to December", "2026-09", None))
+        self.assertEqual(view("Quarter", "2026-05"), ("Q2 2026, April to June", "2026-03", "2026-09"))
         self.assertEqual(view("Year", "2026-02"), ("2026", None, None))
         self.assertFalse(self.workspace.view("Month", "2026-06")["has_data"])
 

@@ -9,7 +9,7 @@ Notable changes to this project are documented here.
 The first version with a desktop app. The command line tools work as before.
 
 ### Added
-- Desktop app (`python app.py`, or a download for Windows and Mac): add statement PDFs by drag and drop or from a folder, check them against their closing balance, and see savings, fixed costs, flexible spending and categories for a month, 3, 6 or 9 months, or a year.
+- Desktop app (`python app.py`, or a download for Windows and Mac): add statement PDFs by drag and drop or from a folder, check them against their closing balance, and see savings, fixed costs, flexible spending and categories for a month, a quarter or a year.
 - Assign a payee to a category in the app. The choice applies to all months and to the command line reports. Categories can be created, renamed, changed in type and deleted, and the last change can be undone. A wrong category can be changed or removed at any time, from the list of payees or from the list of categories.
 - The single payments of a payee are listed before a category is chosen, and a selected category is marked at once.
 - A PDF whose text cannot be read is tried again with a second PDF library (PDFium). For a PDF that still fails, the app can show a description of its layout with all names and numbers replaced.
