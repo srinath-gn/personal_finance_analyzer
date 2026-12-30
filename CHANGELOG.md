@@ -14,6 +14,8 @@ The first version with a desktop app. The command line tools work as before.
 - The single payments of a payee are listed before a category is chosen, and a selected category is marked at once.
 - A PDF whose text cannot be read is tried again with a second PDF library (PDFium). For a PDF that still fails, the app can show a description of its layout with all names and numbers replaced.
 - Deutsche Bank statements until July 2023 whose PDFs store wrong character codes (`0NK0TK2023` instead of `01.07.2023`) are repaired while reading.
+- Statements whose text falls apart (`- 20,1 1` instead of `- 20,11`, `vom 3 1.08.2024`, `Ka rtenzahlung`) are read completely: gaps inside amounts, dates and words of the form are closed.
+- For a statement that does not match its closing balance, the app can show the same description of the layout. A statement read by an older version can be added again and is replaced.
 - Payees are named after the merchant. A payment provider (Klarna, SumUp, Zettle, PayPal, Wise) or a city is no longer shown as the payee. When a statement prints no merchant, each payment is listed on its own.
 - Postbank statements in the layout used until 2023. Other unknown layouts are read only when the payments match the printed balances.
 - Missing months, unreadable PDFs, balance differences and payees without a category are listed with a button that leads to the next step.

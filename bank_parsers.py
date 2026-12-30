@@ -121,7 +121,7 @@ class Line:
 
 def lines_from_page(page, y_tolerance=3):
     """Group a pdfplumber page's words into lines, top to bottom."""
-    return lines_from_words(page.extract_words(x_tolerance=2, y_tolerance=y_tolerance), y_tolerance)
+    return lines_from_words(without_false_spaces(page).extract_words(x_tolerance=2, y_tolerance=y_tolerance), y_tolerance)
 
 
 def lines_from_words(words, y_tolerance=3):
@@ -145,14 +145,98 @@ def lines_from_words(words, y_tolerance=3):
         lines.append(current)
 
     return [
-        Line(
-            [
-                Word(word["text"], word["x0"], word["x1"])
-                for word in sorted(line, key=lambda w: w["x0"])
-            ]
+        close_line_gaps(
+            Line(
+                [
+                    Word(word["text"], word["x0"], word["x1"])
+                    for word in sorted(line, key=lambda w: w["x0"])
+                ]
+            )
         )
         for line in lines
     ]
+
+
+# --- Words and numbers that fall apart ---------------------------------------
+
+# Some statements move certain pairs of characters closer together, above all
+# '11'. The text behind the page can then hold a gap that nobody sees:
+# '- 20,1 1', 'vom 3 1.08.2024', 'Ka rtenzahlung'. An amount with a gap is not
+# recognised, so its payment would be missing.
+
+def without_false_spaces(page):
+    """The page without spaces between characters that touch each other."""
+    false, chars = set(), page.chars
+    for index in range(1, len(chars) - 1):
+        before, space, after = chars[index - 1:index + 2]
+        if space["text"].isspace() and abs(before["top"] - after["top"]) < 1:
+            if -0.5 * after["size"] < after["x0"] - before["x1"] < 0.1 * after["size"]:
+                false.add(id(space))
+    return page.filter(lambda item: id(item) not in false) if false else page
+
+
+_LAYOUT_WORDS = (
+    "kartenzahlung", "bargeldauszahlung", "sepa", "lastschrift", "lastschrifteinzug", "überweisung",
+    "echtzeitüberweisung", "dauerauftrag", "gutschrift", "verwendungszweck", "kundenreferenz",
+    "kontoauszug", "buchung", "valuta", "saldo",
+)
+_DATE = r"\d ?\d ?\. ?\d ?\d ?\."
+_GAPS = [
+    # The decimals at the end of a line: '20,1 1', with or without a sign behind.
+    re.compile(r"(?<=\d) ?, ?\d ?\d(?= ?[+-]?(?: ?[SH])?$)"),
+    # The dates at the beginning of a payment, and the period in the header.
+    re.compile(rf"^{_DATE}(?= {_DATE}|(?: ?\d){{4}}\b)"),
+    re.compile(rf"(?<=^\d\d\.\d\d\. ){_DATE}"),
+    re.compile(rf"\b(?<=vom |bis |per ){_DATE}(?: ?\d){{4}}\b", re.IGNORECASE),
+    re.compile(
+        r"(?<!\w)(?:" + "|".join(" ?".join(word) for word in sorted(_LAYOUT_WORDS, key=len, reverse=True)) + r")(?!\w)",
+        re.IGNORECASE,
+    ),
+]
+# '- 1 1 1,09': only next to a 1, as other gaps may separate two numbers.
+_SIGNED_END = re.compile(r"[+-] ?(\d[\d. ]*,\d\d)$")
+
+
+def close_gaps(text):
+    """
+    Close gaps inside amounts, dates and the words of the form.
+
+    >>> close_gaps("0 1.1 1. 01.1 1. SE PA Lastschrift - 1 1,1 1")
+    '01.11. 01.11. SEPA Lastschrift - 11,11'
+    """
+    for pattern in _GAPS:
+        text = pattern.sub(lambda match: match.group().replace(" ", ""), text)
+    signed = _SIGNED_END.search(text)
+    if signed:
+        closed = re.sub(r"(?<=1) (?=\d)|(?<=\d) (?=1)", "", signed.group(1))
+        if re.fullmatch(AMOUNT_CORE, closed):
+            text = text[:signed.start(1)] + closed
+    return text
+
+
+def page_text(page):
+    """The text of a pdfplumber page, with the gaps closed."""
+    text = without_false_spaces(page).extract_text(x_tolerance=2) or ""
+    return "\n".join(close_gaps(line) for line in text.split("\n"))
+
+
+def close_line_gaps(line):
+    """close_gaps for a line with positions: joins the words concerned."""
+    text = line.text
+    closed = close_gaps(text)
+    if closed == text:
+        return line
+    words, position = [], 0
+    for word in line.words:
+        if words and closed[position:position + 1] == " ":
+            position += 1
+        elif words:
+            words[-1] = Word(words[-1].text + word.text, words[-1].x0, word.x1)
+            position += len(word.text)
+            continue
+        words.append(word)
+        position += len(word.text)
+    return Line(words)
 
 
 # --- Wrong character codes ---------------------------------------------------
@@ -306,12 +390,12 @@ def _pdfium_words(page):
     """The words of a page with the positions pdfplumber would give."""
     textpage = page.get_textpage()
     rotation = page.get_rotation()
-    words, current = [], None
+    words, current, space = [], None, False
 
     for index in range(textpage.count_chars()):
         letter = textpage.get_text_range(index, 1)
         if not letter.strip() or ord(letter[0]) < 32:
-            current = None
+            space = True
             continue
         left, bottom, right, top = textpage.get_charbox(index, loose=True)
         # A turned page keeps its text upright only when it is shown.
@@ -324,7 +408,10 @@ def _pdfium_words(page):
         else:
             top = -top
         size = abs(right - left)
-        if current and abs(top - current["top"]) <= 3 and -size <= left - current["x1"] <= 2:
+        # A space counts only when it can be seen (see without_false_spaces).
+        widest = 0.1 * size if space else 2
+        space = False
+        if current and abs(top - current["top"]) <= 3 and -size <= left - current["x1"] <= widest:
             current["text"] += letter
             current["x1"] = right
         else:

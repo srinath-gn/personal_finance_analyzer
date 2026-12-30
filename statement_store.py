@@ -33,6 +33,9 @@ from version import __version__
 
 APP_NAME = "Finance Analyzer"
 FORMAT_VERSION = 1
+# Raised when PDFs are read better. A statement read by an older version can
+# then be added again and is replaced.
+READER_VERSION = 2
 
 
 class StatementError(ValueError):
@@ -106,9 +109,15 @@ def mask(line):
     return re.sub(r"[^\s/]+", hidden, line)
 
 
+# A sign and digits at the end of a line that are not a complete amount.
+UNUSUAL_AMOUNT = re.compile(
+    rf"(?:^|\s)[+-]\s?(?!{bank_parsers.AMOUNT_CORE}$)\d[\d.,\s]*$|\d,\s?\d?\s?\d?$(?<!,\d\d)"
+)
+
+
 def masked_layout(path, reason):
     """
-    A description of a PDF that was not read, for a bug report. Names,
+    A description of a PDF that was not read correctly, for a bug report. Names,
     numbers and amounts are replaced; only words of the layout stay.
     """
     parts = [f"Finance Analyzer {__version__}", f"Reason: {reason}"]
@@ -124,6 +133,10 @@ def masked_layout(path, reason):
         for number, page in enumerate(lines[:2], start=1):
             parts.append(f"Page {number}")
             parts += [f"  {mask(line)[:160]}" for line in page[:45 if number == 1 else 20]]
+        unusual = [line for page in lines for line in page if UNUSUAL_AMOUNT.search(line)]
+        if unusual:
+            parts.append(f"Lines with an unusual amount: {len(unusual)}")
+            parts += [f"  {mask(line)[:160]}" for line in unusual[:20]]
     try:
         fonts = bank_parsers.describe_fonts(path)
     except Exception as error:
@@ -204,6 +217,7 @@ def read_statement(path):
 
     return {
         "format": FORMAT_VERSION,
+        "reader": READER_VERSION,
         "id": hashlib.sha256(path.read_bytes()).hexdigest()[:24],
         "name": name,
         "path": None,
@@ -216,6 +230,7 @@ def read_statement(path):
         "opening": parser.opening_balance,
         "closing": parser.closing_balance,
         "difference": difference,
+        "report": masked_layout(path, "Balance does not match") if difference is not None else None,
         "transactions": [
             [str(row.Date), str(row.Description), round(float(row.Amount), 2)]
             for row in transactions[REQUIRED_COLUMNS].itertuples(index=False)
@@ -256,7 +271,7 @@ class StatementStore:
             known = self.records.get(hashlib.sha256(path.read_bytes()).hexdigest()[:24])
         except OSError:
             known = None  # read_statement explains why it cannot be opened
-        if known:
+        if known and known.get("reader", 1) >= READER_VERSION:
             raise DuplicateStatement(
                 "Already added", f"{path.name} has been added before as {known['name']}."
             )
@@ -264,6 +279,8 @@ class StatementStore:
         record = read_statement(path)
         if remember_path:
             record["path"] = str(path.resolve())
+        elif known:
+            record["path"] = known["path"]
         with self._lock:
             self._save(record)
         return record

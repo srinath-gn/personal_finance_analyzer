@@ -567,14 +567,14 @@ function assignTab() {
     h("aside", { class: "queue", "aria-label": "Payees" },
       listed.map((payee) => h("button", { type: "button", class: "queue-item", key: `queue-${payee.key}`, ...pressed(payee === current), onclick: () => { app.payee = payee.key; app.adding = null; toast(""); draw(); } },
         h("span", { class: "line" }, h("span", { class: "anywhere" }, payee.name), h("span", { class: "amount" }, payee.amount)),
-        h("span", { class: "state" }, payee.category, payee.direction === "income" && ", income",
+        h("span", { class: "state" }, payee.category, payee.direction === "income" && ", money received",
           !payee.open && h("span", { class: "change" }, "Change")))),
       payees.length > 0 && toggle),
     h("section", { class: "assign" }, current ? assignForm(current, listed.map((payee) => payee.key)) : h("p", {}, "Every payee has a category. Select “Show all payees” to change one.")));
 }
 
 function assignForm(payee, shown) {
-  const { categories, own_account: ownAccount } = app.data;
+  const { categories, payees, own_account: ownAccount } = app.data;
   const fitting = categories.filter((category) => category.name !== ownAccount &&
     (category.direction === "any" || category.direction === payee.direction));
   const assign = async (category, type) => {
@@ -597,7 +597,7 @@ function assignForm(payee, shown) {
   return [
     h("h2", {}, `${payee.open ? "Assign a category" : "Change the category"}: ${payee.name}`),
     h("div", { class: "facts" },
-      h("p", {}, `${plural(payee.count, "payment")}, ${payee.amount} in total.`),
+      h("p", {}, `${plural(payee.count, "payment")} ${payee.direction === "income" ? "received" : "made"}, ${payee.amount} in total.`),
       !payee.open && h("div", { class: "row" }, h("p", {}, "Current category: ", h("strong", {}, payee.category)),
         payee.assigned && button("Remove this category", "link", () => change("unassign", payee.key), "unassign")),
       payee.broad && h("div", {}, h("p", {}, `This category comes from your earlier choice for all “${payee.broad}” payments. You can choose another one for this payee, or remove the earlier choice.`),
@@ -606,6 +606,9 @@ function assignForm(payee, shown) {
     paymentList(payee),
     h("p", { class: "saving", role: "status" }, app.saving && `Saving “${app.saving}” for ${payee.name} …`),
     app.adding && categoryForm("Create and assign", (name, type) => assign(name, type), payee.direction),
+    h("h3", {}, payee.direction === "income" ? "Categories for money received" : "Categories for spending"),
+    payee.direction === "income" && h("p", { class: "direction" },
+      `This is money you received from ${payee.name}, so the spending categories are not offered.${payees.some((other) => other.direction === "expense" && other.name === payee.name) ? " Your payments to this payee are listed separately." : ""}`),
     h("div", { class: "chips" },
       fitting.map((category) => button(category.name, "button", () => assign(category.name), `chip-${category.name}`,
         { ...pressed(category.name === (app.saving || payee.category)), "aria-disabled": app.saving ? "true" : null })),
@@ -788,6 +791,7 @@ function statementPanel() {
       sum("Closing balance", detail.closing), sum("Difference", detail.difference)),
     h("div", { class: "row", style: "margin-top: 22px" },
       detail.can_open && button("Open the PDF", "button primary", () => call("open_statement", detail.id)),
+      detail.report && button("Report this", "button", () => openPanel({ kind: "report", file: { name: detail.name, details: detail.report } }), "report-mismatch"),
       button("Remove this statement", "button", async () => { app.panel = null; app.batch = null; await change("remove_statement", detail.id); }, "remove")),
     !detail.can_open && h("p", { class: "muted small" }, "The app does not keep a copy of the PDF. Please open it from your own folder."),
     h("h3", {}, plural(detail.payments.length, "payment")),
@@ -796,7 +800,7 @@ function statementPanel() {
   ]];
 }
 
-/* What the app saw in a PDF it could not read, for the user to pass on. */
+/* What the app saw in a PDF it could not read correctly, for the user to pass on. */
 function reportPanel() {
   const { file } = app.panel;
   const text = h("textarea", { readonly: true, rows: 16, "aria-label": "Description of the PDF" });
@@ -810,7 +814,7 @@ function reportPanel() {
     }
     toast("The description has been copied.");
   };
-  return ["Report an unread PDF", [
+  return ["Report a problem with a PDF", [
     h("p", {}, "This text describes the layout of the PDF. Every digit is replaced by 0 and every letter by x, except for words of the form itself, such as “Buchung”. The list of fonts shows which characters occur, but not where. Please check the text before you share it. The app sends nothing."),
     text,
     h("div", { class: "row", style: "margin-top: 18px" }, button("Copy the text", "button primary", copy, "copy-report")),

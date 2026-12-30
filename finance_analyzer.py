@@ -177,7 +177,7 @@ def get_pdf_header_text(filepath, max_pages=1):
     try:
         with bank_parsers.open_pdf(filepath) as pdf:
             for page in pdf.pages[:max_pages]:
-                text = page.extract_text(x_tolerance=2)
+                text = bank_parsers.page_text(page)
                 if text:
                     header_parts.append(text)
     except Exception:
@@ -875,7 +875,7 @@ class GermanBankParser:
 
     def _page_texts(self):
         with bank_parsers.open_pdf(self.filepath) as pdf:
-            return [(page.extract_text(x_tolerance=2) or "").split("\n") for page in pdf.pages]
+            return [bank_parsers.page_text(page).split("\n") for page in pdf.pages]
 
     def _read(self, pages, page_texts=None):
         """The bank, payments and balances found in the lines of a PDF."""

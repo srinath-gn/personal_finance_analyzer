@@ -50,6 +50,9 @@ class PayeeNameTests(unittest.TestCase):
         self.assertEqual(self.name("Kartenzahlung TIERARZT DR. VOSS 12.03").name, "Tierarzt Dr. Voss")
 
     def test_a_new_reference_does_not_make_a_new_payee(self):
+        for text in ("SEPA Lastschrifteinzug von F.S. Kustermann GmbH Rechnung", "Kartenzahlung F.S. KUSTERMANN//MUENCHEN/DE"):
+            self.assertEqual(self.name(text).name, "F.S. Kustermann")
+        self.assertEqual(self.name("Kartenzahlung H&M//MUENCHEN/DE").name, "H&M")
         first, second = name_payees(["HOFLADEN MEIER Eier Januar", "HOFLADEN MEIER Kartoffeln"])
         self.assertEqual(first, second)
 
@@ -302,6 +305,58 @@ class UnreadPdfTests(unittest.TestCase):
         self.assertEqual((record["year"], record["month"], record["balance"]), (2023, 7, "ok"))
         self.assertEqual([row[0::2] for row in record["transactions"]], [["03.07.2023", -45.67], ["18.07.2023", -2.98]])
         self.assertIn("HOFLADEN Meier", record["transactions"][0][1])
+
+    def gapped(self, gap, *rows):
+        """A page on which '11', '31', 'SEPA' and 'Kartenzahlung' fall apart, as TJ text."""
+        page, y = [], 790
+        for text, amount in rows:
+            for x, part in ((56, text), (440, amount)):
+                for whole in ("11", "31", "SEPA", "Kartenzahlung"):
+                    part = (part or "").replace(whole, f"{whole[:-1]}) {gap} ({whole[-1]}")
+                page.append(f"BT /F1 9 Tf {x} {y} Td [({part})] TJ ET")
+            y -= 13
+        example_statements.write_pdf(self.path, [page])
+        return quiet(statement_store.read_statement, self.path)
+
+    def test_numbers_and_words_that_fall_apart(self):
+        # A real gap, and a space that the next character is moved back over.
+        for gap in ("-250", "( ) 300"):
+            with self.subTest(gap=gap):
+                september = self.gapped(
+                    gap, ("Deutsche Bank AG", None), ("Kontoauszug vom 31.08.2024 bis 30.09.2024", None),
+                    ("Auszug Seite von IBAN Alter Saldo per 31.08.2024", None),
+                    ("9 1 10 DE00 0000 0000 0000 0000 00", "EUR + 1.000,00"),
+                    ("Buchung Valuta Vorgang Soll Haben", None),
+                    ("11.09. 11.09. SEPA Lastschrifteinzug von", "- 20,11"), ("2024 2024 HOFLADEN Meier", None),
+                    ("18.09. 19.09. Kartenzahlung", "- 111,09"), ("2024 2024 KIOSK//Musterstadt/DE", None),
+                    ("Neuer Saldo", "EUR + 868,80"),
+                )
+                self.assertEqual(september["period"], ["2024-09-01", "2024-09-30"])
+                self.assertEqual((september["balance"], september["report"]), ("ok", None))
+                self.assertEqual(
+                    [row[0::2] for row in september["transactions"]], [["11.09.2024", -20.11], ["18.09.2024", -111.09]]
+                )
+                texts = [row[1] for row in september["transactions"]]
+                self.assertIn("SEPA Lastschrifteinzug von HOFLADEN Meier", texts[0])
+                self.assertIn("Kartenzahlung KIOSK", texts[1])
+
+    def test_gaps_that_separate_two_numbers_stay(self):
+        for text in ("Rechnung 12 5,00", "Haus 5 - 12 5,00", "Nr 1 5,00 S", "2024 2024 REWE", "Filiale 3 1.234,56"):
+            line = bank_parsers.Line.from_text(text)
+            self.assertEqual((bank_parsers.close_gaps(text), bank_parsers.close_line_gaps(line).text), (text, text))
+        line = bank_parsers.close_line_gaps(bank_parsers.Line.from_text("0 1.1 1. 01.1 1. SE PA - 1 1 1,0 9"))
+        self.assertEqual(line.text, "01.11. 01.11. SEPA - 111,09")
+
+    def test_statement_read_by_an_older_version_is_replaced(self):
+        path = write_examples(self.path.parent / "pdf")[2]
+        store = StatementStore(self.path.parent / "data")
+        record = quiet(store.add, path)
+        self.assertIn("Reason: Balance does not match", record["report"])
+        with self.assertRaises(DuplicateStatement):
+            quiet(store.add, path)
+        store.restore({**{k: v for k, v in record.items() if k != "reader"}, "transactions": record["transactions"][:2]})
+        self.assertEqual(quiet(store.add, path)["transactions"], record["transactions"])
+        self.assertEqual(len(store.records), 1)
 
     def test_glyph_positions_as_codes_and_fonts_without_the_fault(self):
         text = "Kontoauszug vom 01.07.2023 Valuta"

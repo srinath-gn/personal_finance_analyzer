@@ -164,6 +164,7 @@ class Workspace:
             "closing": eur(record["closing"]) if record["closing"] is not None else None,
             "total": eur(total),
             "difference": eur(abs(record["difference"])) if record["difference"] else None,
+            "report": record.get("report"),
             "can_open": bool(record["path"]) and Path(record["path"]).is_file(),
             "payments": [
                 {"date": day, "text": text, "amount": eur(amount)}

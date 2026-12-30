@@ -295,11 +295,13 @@ def is_no_payee(match):
     )
 
 
-def _identifying_length(words):
-    """How many leading words identify the payee (weak words do not count)."""
-    strong = 0
-    for index, (word, _, _) in enumerate(words, start=1):
-        strong += word not in WEAK_WORDS
+def _identifying_length(words, lower):
+    """How many leading words identify the payee (weak words do not count, 'F.S.' counts once)."""
+    strong, initials = 0, False
+    for index, (word, _, end) in enumerate(words, start=1):
+        initial = len(word) == 1 and lower[end:end + 1] == "."  # 'F.S. Kustermann'
+        strong += word not in WEAK_WORDS and not (initial and initials)
+        initials = initials or initial
         if strong == NAME_WORDS:
             return index
     return len(words)
@@ -342,7 +344,7 @@ def name_payees(descriptions):
             result.append(UNNAMED)
             continue
         if unclear_name is None:
-            words = words[:_identifying_length(words)]
+            words = words[:_identifying_length(words, text.lower())]
         match = " ".join(word for word, _, _ in words)
         # The first payment decides how the name is written.
         name = names.setdefault(match, unclear_name or _display(text, words))
