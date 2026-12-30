@@ -14,7 +14,8 @@ import os
 import re
 import sys
 import threading
-from datetime import date, datetime
+from collections import Counter
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -24,6 +25,8 @@ from annual_review import (
     KIND_PDF,
     REQUIRED_COLUMNS,
     MonthlyReport,
+    month_days,
+    months_spanned,
     normalize_period,
     statement_date_range,
     statement_period,
@@ -238,6 +241,44 @@ def read_statement(path):
     }
 
 
+def settle_period(record):
+    """
+    Check the period from the header against the dates of the payments.
+
+    A header that is read incompletely gives the wrong month: from '31.08.2024
+    bis 30.09.2024' only the first date, which makes it a second August
+    statement. The payments show the month it is really for.
+    """
+    days = []
+    for text, _, _ in record["transactions"]:
+        try:
+            days.append(datetime.strptime(text, "%d.%m.%Y").date())
+        except ValueError:
+            continue  # a date without a year depends on the period itself
+    if len(days) * 2 < len(record["transactions"]) or not days:
+        return record
+    (year, month), count = Counter((day.year, day.month) for day in days).most_common(1)[0]
+    if count * 2 <= len(days):
+        return record  # a quarter or a year
+
+    first, last = month_days(month, year)
+    if record["period"]:
+        start, end = (date.fromisoformat(day) for day in record["period"])
+        if sum(start <= day <= end for day in days) * 2 < len(days):
+            start, end = first, last
+        elif (start.day, months_spanned(start, end)) == (1, 2) and end >= first > start:
+            # '3 1.08.' read as '1.08.': nothing was paid in August but on the 31st.
+            if not any(day < first - timedelta(days=3) for day in days):
+                start = first
+        period = [start.isoformat(), end.isoformat()]
+        if period == record["period"]:
+            return record
+        return {**record, "period": period, "month": end.month, "year": end.year}
+    if (record["year"], record["month"]) == (year, month):
+        return record
+    return {**record, "month": month, "year": year}
+
+
 class StatementStore:
     """The statements and settings in one data folder."""
 
@@ -255,7 +296,7 @@ class StatementStore:
         files = sorted(self.statement_folder.glob("*.json")) if self.statement_folder.is_dir() else []
         for file in files:
             try:
-                record = json.loads(file.read_text(encoding="utf-8"))
+                record = settle_period(json.loads(file.read_text(encoding="utf-8")))
                 if record["format"] > FORMAT_VERSION:
                     raise ValueError("written by a newer version of the app")
                 self._report(record)  # checks that every needed field is there
@@ -276,7 +317,7 @@ class StatementStore:
                 "Already added", f"{path.name} has been added before as {known['name']}."
             )
 
-        record = read_statement(path)
+        record = settle_period(read_statement(path))
         if remember_path:
             record["path"] = str(path.resolve())
         elif known:

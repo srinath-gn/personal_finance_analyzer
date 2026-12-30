@@ -20,6 +20,7 @@ import bank_parsers
 import example_statements
 import insights
 import statement_store
+from annual_review import statement_date_range
 from categorizer import RuleConfigError, RuleSet, loosen, normalize
 from example_statements import EXAMPLE_TODAY, write_examples
 from payees import UNNAMED, is_no_payee, name_payees
@@ -339,6 +340,40 @@ class UnreadPdfTests(unittest.TestCase):
                 texts = [row[1] for row in september["transactions"]]
                 self.assertIn("SEPA Lastschrifteinzug von HOFLADEN Meier", texts[0])
                 self.assertIn("Kartenzahlung KIOSK", texts[1])
+
+    def test_month_that_begins_on_the_last_day_of_the_month_before(self):
+        """August 2024 ended on a Saturday: its statement ends on 30.08."""
+        def rows(*payments):
+            return [[f"{day}.2024", f"Kartenzahlung {name}", amount] for day, name, amount in payments]
+
+        august = rows(("05.08", "KIOSK", -5.0), ("20.08", "KIOSK", -6.0))
+        september = rows(("31.08", "BAHN", -9.0), ("05.09", "KIOSK", -7.0), ("20.09", "KIOSK", -8.0))
+        base = {"format": 1, "path": None, "bank": "Deutsche Bank", "year": 2024, "balance": "ok",
+                "opening": 0, "closing": 0, "difference": None}
+        periods = {
+            "read correctly": (9, ["2024-09-01", "2024-09-30"]),
+            "only the first date read": (8, None),
+            "'3 1.08.' read as '1.08.'": (9, ["2024-08-01", "2024-09-30"]),
+        }
+        for name, (month, period) in periods.items():
+            for known in (["2024-08-01", "2024-08-30"], None):
+                with self.subTest(name, august=known):
+                    folder = self.path.parent / f"{month}{period}{known}"
+                    # As an earlier version of the app has stored them.
+                    for id_, m, p, payments in (("aug", 8, known, august), ("sep", month, period, september)):
+                        statement_store.write_json(folder / "statements" / f"{id_}.json", {
+                            **base, "id": id_, "name": f"{id_}.pdf", "month": m, "period": p,
+                            "added": f"2026-12-30T10:00:0{m}", "transactions": payments})
+                    ledger = insights.build_ledger(StatementStore(folder), RuleSet.from_files(PUBLIC_RULES))
+                    self.assertEqual((set(ledger.used), ledger.not_used), ({"aug", "sep"}, {}))
+                    self.assertEqual(ledger.partial, {})
+                    self.assertEqual(ledger.transactions["Amount"].sum(), -35.0)
+
+    def test_period_in_the_header(self):
+        for header in ("vom 31.12.2023 bis 31.01.2024", "vom 3 1.12.2023 b is 3 1.0 1.2024", "vom31.12.2023bis31.01.2024",
+                       "vom 31.12.2023 Kontoinhaber 31.01.2024"):
+            with self.subTest(header), mock.patch("annual_review.get_pdf_header_text", return_value=f"Kontoauszug {header}\nAuszug 1"):
+                self.assertEqual(statement_date_range("x.pdf"), (date(2023, 12, 31), date(2024, 1, 31)))
 
     def test_gaps_that_separate_two_numbers_stay(self):
         for text in ("Rechnung 12 5,00", "Haus 5 - 12 5,00", "Nr 1 5,00 S", "2024 2024 REWE", "Filiale 3 1.234,56"):

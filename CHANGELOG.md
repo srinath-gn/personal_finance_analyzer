@@ -25,6 +25,7 @@ The first version with a desktop app. The command line tools work as before.
 - Windows and Mac builds and the tests run on GitHub for each pull request (`.github/workflows/desktop-app.yml`).
 
 ### Changed
+- A statement that begins on the last day of the month before (`31.08.2024 bis 30.09.2024`) no longer takes the place of that month's statement. The app checks the period in the header against the dates of the payments, and payments on that last day are counted.
 - Deutsche Bank statements until 2021: pages that begin with a `BIC (SWIFT)` line are no longer skipped, and a payment called `Übertrag` no longer ends the table.
 - Withdrawals at a Deutsche Bank cash machine are in `ATM Withdrawal`.
 - Categorizing is about three times as fast.
