@@ -386,6 +386,17 @@ class UnreadPdfTests(unittest.TestCase):
             with self.subTest(header), mock.patch("annual_review.get_pdf_header_text", return_value=f"Kontoauszug {header}\nAuszug 1"):
                 self.assertEqual(statement_date_range("x.pdf"), (date(2023, 12, 31), date(2024, 1, 31)))
 
+    def test_each_pdf_is_read_once(self):
+        paths = write_examples(self.path.parent / "pdf")[:2]
+        with mock.patch.object(bank_parsers, "without_false_spaces", wraps=bank_parsers.without_false_spaces) as read:
+            records = [quiet(statement_store.read_statement, path) for path in paths]
+        with bank_parsers.open_pdf(paths[0]) as first, bank_parsers.open_pdf(paths[1]) as second:
+            self.assertEqual(read.call_count, len(first.pages) + len(second.pages))
+        self.assertEqual([record["month"] for record in records], [1, 2])
+        # A file that has changed under the same name is read again.
+        paths[0].write_bytes(paths[1].read_bytes())
+        self.assertEqual(quiet(statement_store.read_statement, paths[0])["month"], 2)
+
     def test_gaps_that_separate_two_numbers_stay(self):
         for text in ("Rechnung 12 5,00", "Haus 5 - 12 5,00", "Nr 1 5,00 S", "2024 2024 REWE", "Filiale 3 1.234,56"):
             line = bank_parsers.Line.from_text(text)
@@ -525,6 +536,10 @@ class InsightTests(ExampleCase):
         months = [f"2026-{m:02d}" for m in range(1, 12) if m != 6]
         self.assertAlmostEqual(sum(spending("Month", m) for m in months), year, 2)
         self.assertAlmostEqual(sum(spending("Quarter", months[i]) for i in (0, 3, 5, 8)), year, 2)
+
+    def test_type_of_a_category(self):
+        types = {c["name"]: c["type"] for c in self.workspace.view("Month", "2026-11")["categories"]}
+        self.assertEqual((types["Housing"], types["Groceries"], types["No category"]), ("fixed", "flexible", None))
 
     def test_year_tiles_and_alerts(self):
         view = self.workspace.view("Year", None)

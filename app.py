@@ -341,8 +341,10 @@ def check_engine():
     return problems
 
 
-def check_window(window, problems, timeout=120):
+def check_window(window, problems, notes, timeout=120):
     """Use the page like a person: load the examples and wait for insights."""
+    # The caller can say when it started the program, to include loading it.
+    started = float(os.environ.get("FINANCE_ANALYZER_STARTED") or time.time())
     script = "document.querySelector('h1') ? document.querySelector('h1').textContent : ''"
 
     def wait_for(text):
@@ -365,6 +367,7 @@ def check_window(window, problems, timeout=120):
         if not window.events.loaded.wait(timeout):
             problems.append(f"The page was not loaded within {timeout} seconds")
         elif wait_for("Add your bank statements"):
+            notes.append(f"Ready after {time.time() - started:.1f} seconds.")
             click("[data-key=examples]")
             if wait_for("Statements processed: 10 of 11"):
                 click("[data-key=nav-Insights]")
@@ -375,8 +378,8 @@ def check_window(window, problems, timeout=120):
         window.destroy()
 
 
-def report(problems, file=None):
-    text = "\n".join(problems) or "Check passed."
+def report(problems, file=None, notes=()):
+    text = "\n".join([*problems, *notes] if problems else [*notes, "Check passed."])
     print(text)
     if file:
         Path(file).write_text(text + "\n", encoding="utf-8")
@@ -423,9 +426,9 @@ def main():
     api._window = window
 
     if check_folder:
-        problems = []
-        webview.start(check_window, (window, problems))
-        return report(problems, arguments.check_report)
+        problems, notes = [], []
+        webview.start(check_window, (window, problems, notes))
+        return report(problems, arguments.check_report, notes)
     webview.start()
     return 0
 

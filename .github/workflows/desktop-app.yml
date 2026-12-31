@@ -84,7 +84,8 @@ jobs:
           Get-ChildItem "dist/Finance Analyzer/_internal" -Recurse -File | ForEach-Object {
             Set-Content -LiteralPath $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]", "ZoneId=3"
           }
-          foreach ($check in "--check", "--check-window") {
+          foreach ($check in "--check", "--check-window", "--check-window") {
+            $env:FINANCE_ANALYZER_STARTED = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000
             $app = Start-Process "dist/Finance Analyzer/Finance Analyzer.exe" -ArgumentList $check, "--check-report", "report.txt" -PassThru
             if (-not $app.WaitForExit(120000)) { $app.Kill(); throw "$check did not finish" }
             if (Test-Path report.txt) { Get-Content report.txt }
@@ -98,7 +99,12 @@ jobs:
         run: |
           app="dist/Finance Analyzer.app/Contents/MacOS/Finance Analyzer"
           "$app" --check
-          "$app" --check-window
+          for start in first second; do
+            FINANCE_ANALYZER_STARTED=$(date +%s) "$app" --check-window
+          done
+
+      - name: Measure the speed
+        run: python packaging/measure_speed.py
 
       - name: Pack (Windows)
         if: runner.os == 'Windows'

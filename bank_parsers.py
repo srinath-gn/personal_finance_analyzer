@@ -29,6 +29,7 @@ Supported layouts:
                    Gutschrift" columns)
 """
 
+import hashlib
 import logging
 import re
 from dataclasses import dataclass, field
@@ -121,7 +122,11 @@ class Line:
 
 def lines_from_page(page, y_tolerance=3):
     """Group a pdfplumber page's words into lines, top to bottom."""
-    return lines_from_words(without_false_spaces(page).extract_words(x_tolerance=2, y_tolerance=y_tolerance), y_tolerance)
+    return _lines_from_tidy(without_false_spaces(page), y_tolerance)
+
+
+def _lines_from_tidy(page, y_tolerance=3):
+    return lines_from_words(page.extract_words(x_tolerance=2, y_tolerance=y_tolerance), y_tolerance)
 
 
 def lines_from_words(words, y_tolerance=3):
@@ -216,7 +221,11 @@ def close_gaps(text):
 
 def page_text(page):
     """The text of a pdfplumber page, with the gaps closed."""
-    text = without_false_spaces(page).extract_text(x_tolerance=2) or ""
+    return _text_of_tidy(without_false_spaces(page))
+
+
+def _text_of_tidy(page):
+    text = page.extract_text(x_tolerance=2) or ""
     return "\n".join(close_gaps(line) for line in text.split("\n"))
 
 
@@ -365,8 +374,43 @@ def read_pdf_lines(filepath):
     if problem:
         raise PdfLimitError(problem)
 
-    with open_pdf(filepath) as pdf:
-        return [lines_from_page(page) for page in pdf.pages]
+    return [[Line(list(line.words)) for line in lines] for lines, _ in _read_pages(filepath)]
+
+
+def read_page_texts(filepath, max_pages=None):
+    """The text of each page, as pdfplumber puts it together."""
+    key = _file_key(filepath)
+    if key != _last_read[0] and max_pages:
+        with open_pdf(filepath) as pdf:
+            return [page_text(page) for page in pdf.pages[:max_pages]]
+    return [text for _, text in _read_pages(filepath)][:max_pages]
+
+
+# The last PDF read, as (key, pages). Reading the characters of a page takes
+# most of the time, and one statement is looked at several times: for its
+# period, its payments and its balances.
+_last_read = (None, None)
+
+
+def _file_key(filepath):
+    with open(filepath, "rb") as file:
+        return hashlib.sha256(file.read()).digest()
+
+
+def _read_pages(filepath):
+    """[(lines, text)] of every page."""
+    global _last_read
+    key = _file_key(filepath)
+    last_key, pages = _last_read
+    if key != last_key:
+        pages = []
+        with open_pdf(filepath) as pdf:
+            for page in pdf.pages:
+                tidy = without_false_spaces(page)
+                pages.append((_lines_from_tidy(tidy), _text_of_tidy(tidy)))
+                page.close()  # frees the characters of the page
+        _last_read = (key, pages)
+    return pages
 
 
 def read_pdf_lines_again(filepath, max_pages=MAX_PDF_PAGES):

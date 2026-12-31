@@ -340,6 +340,7 @@ def category_rows(rows, rules, colours):
         result.append({
             "name": name,
             "fixed": bool(settings and settings.fixed),
+            "type": ("fixed" if settings.fixed else "flexible") if settings else None,
             "sum": round(amount, 2),
             "amount": eur(amount),
             "percent": percent(amount, total),

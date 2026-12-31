@@ -165,6 +165,8 @@ footer { margin-top: auto; padding-top: 16px; padding-bottom: 16px; border-top: 
 .category .amount { min-width: 94px; }
 .category .share { flex: 0 0 44px; text-align: right; color: var(--muted); font-weight: 400; }
 .detail { flex: 1 1 260px; min-width: 0; background: var(--near-white); border-radius: 10px; padding: 20px 22px; }
+.detail .kind { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; min-height: 44px; }
+.detail .kind select { margin-top: 10px; }
 .detail li { border-bottom: 1px solid var(--line); }
 .detail li:last-child { border-bottom: 0; }
 .payee { display: flex; gap: 14px; justify-content: space-between; align-items: center; width: 100%; min-height: 44px; padding: 6px 0; border: 0; background: transparent; text-align: left; }

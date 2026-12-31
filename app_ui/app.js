@@ -399,6 +399,7 @@ function statementRow(row) {
       h("span", { class: "source muted small" }, `${row.bank}, ${plural(row.count, "payment")}`)),
     h("span", { class: `state ${state[1]}` }, icon(state[0]), state[2]),
     button("Details", "link", () => openStatement(row.id), `details-${row.id}`, { "aria-label": `Details of ${row.name}` }),
+    button("Remove", "link", () => { app.batch = null; change("remove_statement", row.id); }, `remove-${row.id}`, { "aria-label": `Remove ${row.name}` }),
     row.not_used && h("span", { class: "why muted small" },
       `${row.not_used[0].toUpperCase()}${row.not_used.slice(1)}. Each day is counted once, and one account can be analysed in this version.`));
 }
@@ -500,7 +501,7 @@ function spending(view) {
   const { categories } = view;
   if (!categories.length) return h("p", {}, "No spending in this period.");
   const selected = categories.find((category) => category.name === app.category) || categories[0];
-  const pick = (name) => { Object.assign(app, { category: name, allPayees: false }); draw(); };
+  const pick = (name) => { Object.assign(app, { category: name, allPayees: false, retyping: null }); draw(); };
   const payees = app.allPayees ? selected.payees : selected.payees.slice(0, FIRST_PAYEES);
   return [
     h("div", { class: "row between" }, h("h2", {}, `Spending by category: ${view.spending}`),
@@ -517,12 +518,24 @@ function spending(view) {
           h("span", { class: "share" }, shareText(category.percent))))),
       h("section", { class: "detail", "aria-label": selected.name },
         h("h3", { class: "anywhere" }, selected.name),
+        selected.type && typeOf(selected),
         h("p", { class: "muted small" }, "Select a payee to change the category."),
         h("ul", {}, payees.map((payee) => h("li", {},
           h("button", { type: "button", class: "payee", key: `payee-${payee.name}`, disabled: !payee.key, onclick: () => go("Payees", { tab: "Assign categories", payee: payee.key }) },
             h("span", { class: "anywhere" }, payee.name), h("span", { class: "amount" }, payee.amount))))),
         selected.payees.length > payees.length && button(`Show all ${selected.payees.length}`, "link", () => { app.allPayees = true; draw(); }, "all-payees"))),
   ];
+}
+
+/* The type of a category, which can be changed on the spot. */
+function typeOf(category) {
+  if (app.retyping !== category.name) {
+    return h("p", { class: "kind" }, `${TYPES[category.type]} `, button("Change", "link",
+      () => { app.retyping = category.name; draw(); root.querySelector("[data-key=retype]").focus(); }, "change-type", { "aria-label": `Change the type of ${category.name}` }));
+  }
+  return h("div", { class: "kind" },
+    typeSelect(["fixed", "flexible", "neutral"], category.type, (type) => { app.retyping = null; change("set_category_type", category.name, type); }, "retype", `Type of ${category.name}`),
+    button("Cancel", "link", () => { app.retyping = null; draw(); }, "cancel-type"));
 }
 
 const shareText = (percent) => (percent === 0 ? "<1%" : `${percent}%`);

@@ -173,13 +173,8 @@ def get_pdf_header_text(filepath, max_pages=1):
     Increase max_pages if your statement period sometimes appears later.
     """
     header_parts = []
-
     try:
-        with bank_parsers.open_pdf(filepath) as pdf:
-            for page in pdf.pages[:max_pages]:
-                text = bank_parsers.page_text(page)
-                if text:
-                    header_parts.append(text)
+        header_parts = [text for text in bank_parsers.read_page_texts(filepath, max_pages) if text]
     except Exception:
         logging.info("The first page could not be read; trying a second PDF library.")
 
@@ -874,8 +869,7 @@ class GermanBankParser:
         return df
 
     def _page_texts(self):
-        with bank_parsers.open_pdf(self.filepath) as pdf:
-            return [bank_parsers.page_text(page).split("\n") for page in pdf.pages]
+        return [text.split("\n") for text in bank_parsers.read_page_texts(self.filepath)]
 
     def _read(self, pages, page_texts=None):
         """The bank, payments and balances found in the lines of a PDF."""
