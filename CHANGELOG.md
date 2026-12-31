@@ -16,6 +16,7 @@ Notable changes to this project are documented here.
 
 ### Changed
 - Saving a category takes about a sixth of the time. Only the payments that the change can affect are categorized again, and the statements are not combined anew.
+- The start page has a clear area for dragging PDFs or a folder, and the statements page says that more can be dragged into the window.
 
 ### Fixed
 - The downloads for Windows and Mac are attached to a release automatically. For 2.0.0 this step failed.

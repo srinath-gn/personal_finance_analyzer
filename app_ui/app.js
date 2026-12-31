@@ -229,10 +229,11 @@ function startPage() {
        h("p", { class: "anywhere", role: "status" }, `${reading.done} of ${reading.total}: ${reading.name}`),
        progressBar()]
     : [h("h1", {}, "Add your bank statements"),
-       h("p", {}, "Drag PDF files or a folder here, in any order and from any supported bank. The app analyses your spending by month and category."),
-       h("div", { class: "row" },
-         button("Choose PDFs", "button light large", () => choose("choose_pdfs")),
-         button("Choose a folder", "button ghost large", () => choose("choose_folder"))),
+       h("p", {}, "In any order and from any supported bank. The app analyses your spending by month and category."),
+       h("div", { class: "drop-zone" }, h("strong", {}, "Drag PDFs or a folder here"),
+         h("div", { class: "row" },
+           button("Choose PDFs", "button light large", () => choose("choose_pdfs")),
+           button("Choose a folder", "button ghost large", () => choose("choose_folder")))),
        button("Use example statements", "link", startExamples, "examples")];
   return h("main", { class: "start pad" },
     h("div", { class: "row between" }, h("span", { class: "brand serif" }, "Finance Analyzer"),
@@ -383,6 +384,7 @@ function statementsPage() {
   ];
   return [
     pageHead(title, rows.length > 0 && button("View insights", "button light large", () => go("Insights"))),
+    h("p", { class: "drop-hint pad" }, "To add more statements, drag PDFs or a folder into this window."),
     h("main", { class: "body pad columns" },
       h("ul", {}, rows.map(statementRow), failed.map(failedRow)),
       h("div", {}, cards,

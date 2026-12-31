@@ -90,6 +90,10 @@ footer { margin-top: auto; padding-top: 16px; padding-bottom: 16px; border-top: 
 .start-text p { font-size: 19px; color: var(--near-white); max-width: 30em; }
 .start-picture { flex: 1 1 380px; min-width: 0; max-width: 600px; margin: 0 auto; transition: transform .2s; }
 .start-picture svg { display: block; width: 100%; height: auto; }
+.start .drop-zone { align-self: stretch; max-width: 600px; margin: 0; padding: 30px 22px; gap: 20px; border-color: var(--lavender); background: transparent; transition: background .2s; }
+.start .drop-zone strong { font-size: 24px; }
+.start .drop-zone .row { justify-content: center; }
+.dragging .start .drop-zone { background: rgba(255, 255, 255, .16); }
 .dragging .start-picture { transform: translateY(-14px); }
 .banks { border-top: 1px solid var(--rule); padding-top: 18px; display: flex; flex-wrap: wrap; gap: 8px 26px; font-size: 15px; color: var(--near-white); }
 .banks strong { font-weight: 600; color: #ffffff; }
@@ -231,6 +235,7 @@ input, select { display: block; width: 100%; min-height: 48px; padding: 0 14px; 
 .panel p { margin-top: 16px; }
 .drop-zone { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; margin-top: 24px; padding: 26px 18px; border: 2px dashed var(--slate); border-radius: 14px; background: var(--near-white); text-align: center; }
 .drop-zone strong { font-size: 19px; }
+.drop-hint { padding-top: 16px; padding-bottom: 16px; border-bottom: 2px dashed var(--slate); background: var(--near-white); }
 .sums { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 20px; margin-top: 20px; }
 .payment { display: grid; grid-template-columns: 92px minmax(0, 1fr) auto; gap: 14px; font-size: 15px; }
 .panel .payment { padding: 8px 0; }
