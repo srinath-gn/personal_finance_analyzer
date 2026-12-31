@@ -37,6 +37,9 @@ class Workspace:
         self.today = today
         self.rules_error = None
         self._cache_key = None
+        self._rules = None
+        self._ledger = None
+        self._ledger_revision = None  # of the statements in the ledger
         self._undo = None
         self._lock = threading.RLock()
 
@@ -66,6 +69,7 @@ class Workspace:
             return
 
         self.rules_error = None
+        previous = self._rules
         payee_names = {}
         try:
             self._rules = RuleSet.from_files(self.public_rules_file, self.private_rules_file)
@@ -78,7 +82,13 @@ class Workspace:
             # statements: continue with the public rules and say why.
             self._rules = RuleSet.from_files(self.public_rules_file)
             self.rules_error = str(error)
-        self._ledger = insights.build_ledger(self.store, self._rules, payee_names)
+        if previous and self.store.records:
+            self._rules.reuse_results(previous)
+        if self._ledger_revision == self.store.revision:
+            self._ledger = insights.with_rules(self._ledger, self._rules, payee_names)
+        else:
+            self._ledger = insights.build_ledger(self.store, self._rules, payee_names)
+            self._ledger_revision = self.store.revision
         self._cache_key = key
 
     @property

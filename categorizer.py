@@ -146,6 +146,7 @@ class RuleSet:
         self.rules = rules
         self.payment_wrappers = payment_wrappers
         self.fixed_markers = fixed_markers
+        self._found = {}  # (description, sign of the amount) -> (rule or None, result)
 
     @property
     def category_names(self) -> list[str]:
@@ -385,6 +386,27 @@ class RuleSet:
                 )
         return rules
 
+    def reuse_results(self, previous: "RuleSet") -> None:
+        """
+        Take over the results of `previous` that these rules cannot change:
+        the rule that decided is still there, and no new rule matches. After
+        one new rule, almost all payments keep their result.
+        """
+        old, new = set(previous.rules), set(self.rules)
+        if (
+            [rule for rule in previous.rules if rule in new] != [rule for rule in self.rules if rule in old]
+            or previous.payment_wrappers != self.payment_wrappers
+        ):
+            return
+        added = [rule for rule in self.rules if rule not in old]
+        for (description, sign), (decided, result) in previous._found.items():
+            if decided is not None and decided not in new:
+                continue
+            text = normalize(description)
+            loose_text = loosen(text) if added else ""
+            if not any(self._direction_ok(r.direction, sign) and r.matches(text, loose_text) for r in added):
+                self._found[description, sign] = decided, result
+
     @staticmethod
     def _direction_ok(direction: str, amount: float) -> bool:
         if direction == "income":
@@ -394,19 +416,25 @@ class RuleSet:
         return True
 
     def classify(self, description, amount) -> CategoryResult:
-        text = normalize(description)
-        loose_text = loosen(text)
         try:
             amount = float(amount)
         except (TypeError, ValueError):
             amount = 0.0
+        key = ("" if description is None else str(description), (amount > 0) - (amount < 0))
+        if key not in self._found:
+            self._found[key] = self._classify(*key)
+        return self._found[key][1]
 
+    def _classify(self, description, amount):
+        """(the rule that decides or None, result)"""
+        text = normalize(description)
+        loose_text = loosen(text)
         for rule in self.rules:
             if not self._direction_ok(rule.direction, amount):
                 continue
             if rule.matches(text, loose_text):
                 category = rule.category
-                return CategoryResult(
+                return rule, CategoryResult(
                     category=category.name,
                     matched_by=rule.source,
                     matched_keyword=rule.keyword,
@@ -416,9 +444,9 @@ class RuleSet:
 
         for wrapper, pattern in self.payment_wrappers:
             if pattern.search(text):
-                return CategoryResult(OTHER, "payment_wrapper", wrapper, False, False)
+                return None, CategoryResult(OTHER, "payment_wrapper", wrapper, False, False)
 
-        return CategoryResult(OTHER, "fallback", "", False, False)
+        return None, CategoryResult(OTHER, "fallback", "", False, False)
 
     def expense_type(self, description, result: CategoryResult) -> str:
         if result.neutral:

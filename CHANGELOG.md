@@ -4,6 +4,11 @@ Notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-31
+
+### Changed
+- Saving a category takes about a sixth of the time. Only the payments that the change can affect are categorized again, and the statements are not combined anew.
+
 ## [2.0.0] - 2026-12-31
 
 The first version with a desktop app. The command line tools work as before.

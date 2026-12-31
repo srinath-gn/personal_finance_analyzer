@@ -8,12 +8,13 @@ the current rules.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 import pandas as pd
 
 from annual_review import eur, month_label, select_statements
 from categorizer import FIXED, OTHER
+from finance_analyzer import FinanceAnalyzer
 from payees import CASH_NAME, is_no_payee, name_payees
 
 MONTHS = [
@@ -77,6 +78,8 @@ class Ledger:
     not_used: dict               # statement id -> reason
     partial: dict                # (year, month) -> (covered days, days in month)
     checks: list                 # [((year, month), message)] statements that disagree
+    names: list = field(default_factory=list)  # the Payee of each payment, before any rule
+    payees: list | None = None   # payee_list, once it has been asked for
 
     @property
     def years(self):
@@ -141,25 +144,41 @@ def build_ledger(store, rules, payee_names=None):
 
     not_used = {key: reason for key, reason in not_used.items() if key not in used}
     transactions = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    names = []
     if not transactions.empty:
-        add_payees(transactions, rules, payee_names or {})
-    return Ledger(transactions, covered, used, not_used, partial, checks)
+        transactions["Direction"] = [
+            "income" if amount > 0 else "expense" for amount in transactions["Amount"]
+        ]
+        found = {}
+        for _, group in transactions.groupby("Direction"):
+            found.update(zip(group.index, name_payees(group["Description"])))
+        names = [found[index] for index in transactions.index]
+        add_payees(transactions, names, payee_names or {})
+    return Ledger(transactions, covered, used, not_used, partial, checks, names)
 
 
-def add_payees(transactions, rules, payee_names):
-    """Add the columns Direction, Payee, Match, Unclear, Assigned and Broad."""
-    transactions["Direction"] = [
-        "income" if amount > 0 else "expense" for amount in transactions["Amount"]
-    ]
-    names, matches, unclear, assigned, broad = {}, {}, {}, set(), {}
-    for _, group in transactions.groupby("Direction"):
-        for index, payee in zip(group.index, name_payees(group["Description"])):
-            names[index], matches[index] = payee.name, payee.match
-            unclear[index] = payee.unclear
+def with_rules(ledger, rules, payee_names=None):
+    """
+    The same payments with other rules. Which statement supplies a day and
+    how a payee is called in it do not depend on the rules, so this is much
+    faster than build_ledger.
+    """
+    transactions = ledger.transactions.copy()
+    if not transactions.empty:
+        FinanceAnalyzer(transactions, "", rules).categorize()
+        add_payees(transactions, ledger.names, payee_names or {})
+    return replace(ledger, transactions=transactions, payees=None)
+
+
+def add_payees(transactions, payees, payee_names):
+    """Add the columns Payee, Match, Unclear, Assigned and Broad."""
+    names = [payee.name for payee in payees]
+    matches = [payee.match for payee in payees]
+    assigned, broad = set(), {}
 
     # A payee the user has assigned keeps the name and words of that rule.
     for index, matched_by, keyword in zip(
-        transactions.index, transactions["Matched_By"], transactions["Matched_Keyword"]
+        range(len(payees)), transactions["Matched_By"], transactions["Matched_Keyword"]
     ):
         if matched_by != "private" or keyword not in payee_names:
             continue
@@ -171,11 +190,11 @@ def add_payees(transactions, rules, payee_names):
             names[index], matches[index] = payee_names[keyword], keyword
             assigned.add(index)
 
-    transactions["Payee"] = [names[i] for i in transactions.index]
-    transactions["Match"] = [matches[i] for i in transactions.index]
-    transactions["Unclear"] = [unclear[i] for i in transactions.index]
-    transactions["Assigned"] = [i in assigned for i in transactions.index]
-    transactions["Broad"] = [broad.get(i, "") for i in transactions.index]
+    transactions["Payee"] = names
+    transactions["Match"] = matches
+    transactions["Unclear"] = [payee.unclear for payee in payees]
+    transactions["Assigned"] = [i in assigned for i in range(len(payees))]
+    transactions["Broad"] = [broad.get(i, "") for i in range(len(payees))]
 
 
 def label_category(name):
@@ -481,6 +500,12 @@ def neutral_note(rows):
 
 def payee_list(ledger):
     """Every payee of all statements, largest total first."""
+    if ledger.payees is None:
+        ledger.payees = _payee_list(ledger)
+    return ledger.payees
+
+
+def _payee_list(ledger):
     if ledger.transactions.empty:
         return []
     result = []

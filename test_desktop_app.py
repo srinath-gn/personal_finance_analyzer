@@ -13,6 +13,7 @@ from datetime import date
 from pathlib import Path
 from unittest import mock
 
+import pandas as pd
 from pdfminer.pdftypes import PDFStream
 
 import app
@@ -595,6 +596,36 @@ class CategoryChangeTests(ExampleCase):
         self.assertFalse(self.workspace.private_rules_file.exists())
         with self.assertRaises(ChangeError):
             self.workspace.undo()
+
+    def test_quick_recalculation_equals_a_complete_one(self):
+        workspace = self.workspace
+        hofladen, edeka = self.payee("Hofladen Meier")["key"], self.payee("Edeka Center")["key"]
+        merchants = {"version": 1, "merchants": [["Dining", "expense", ["lidl"]], ["Shopping", "any", ["edeka"]]]}
+        rules_file = workspace.private_rules_file
+        for name, change in {
+            "assign": lambda: workspace.assign(hofladen, "Groceries"),
+            "assign again": lambda: workspace.assign(hofladen, "Dining"),
+            "replace a standard rule": lambda: workspace.assign(edeka, "Shopping"),
+            "new category": lambda: workspace.assign(hofladen, "Farm shop", "flexible"),
+            "type": lambda: workspace.set_category_type("Farm shop", "fixed"),
+            "type of a standard category": lambda: workspace.set_category_type("Groceries", "neutral"),
+            "rename": lambda: workspace.rename_category("Groceries", "Food"),
+            "undo": workspace.undo,
+            "unassign": lambda: workspace.unassign(edeka),
+            "delete": lambda: workspace.delete_category("Farm shop"),
+            "file changed by hand": lambda: rules_file.write_text(json.dumps(merchants), encoding="utf-8"),
+            "order changed by hand": lambda: rules_file.write_text(json.dumps(
+                {**merchants, "merchants": [["Shopping", "any", ["center"]], *merchants["merchants"][::-1]]}), encoding="utf-8"),
+            "remove a statement": lambda: workspace.remove_statement(next(iter(workspace.store.records))),
+        }.items():
+            with self.subTest(name):
+                workspace.payees()
+                change()
+                quick = workspace.ledger
+                fresh = Workspace(self.folder / "data", PUBLIC_RULES, today=lambda: EXAMPLE_TODAY)
+                pd.testing.assert_frame_equal(quick.transactions, fresh.ledger.transactions)
+                self.assertEqual(workspace.payees(), fresh.payees())
+                self.assertEqual(workspace.view("Year", None), fresh.view("Year", None))
 
     def test_assigning_again_replaces_the_first_choice(self):
         key = self.payee("Hofladen Meier")["key"]
