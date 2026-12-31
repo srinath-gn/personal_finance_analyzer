@@ -4,7 +4,7 @@ Notable changes to this project are documented here.
 
 ## [Unreleased]
 
-## [2.0.0] - 2026-12-24
+## [2.0.0] - 2026-12-31
 
 The first version with a desktop app. The command line tools work as before.
 
