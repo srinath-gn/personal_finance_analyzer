@@ -25,8 +25,8 @@ from setup_check import require_setup
 
 require_setup()
 
-from matplotlib.figure import Figure
 import pandas as pd
+from dateutil.easter import easter
 
 from categorizer import RuleConfigError, RuleSet
 from finance_analyzer import (
@@ -98,6 +98,7 @@ class MonthlyReport:
     data: pd.DataFrame | None = field(default=None, repr=False)  # transactions, once read
     period: tuple | None = None   # (first day, last day) the statement covers
     from_header: bool = False     # period read from the PDF header
+    period_known: bool = False    # period already set by the caller; no PDF is opened for it
 
     @property
     def label(self) -> str:
@@ -191,10 +192,12 @@ def is_statement_pdf(path):
 
 
 ROW_DATE_PATTERN = re.compile(r"^\s*(\d{1,2})\.(\d{1,2})\.(\d{4})?")
-HEADER_RANGE_PATTERN = re.compile(
-    r"(\d{1,2})\s*\.\s*(\d{1,2})\s*\.\s*(\d{4})\s+bis\s+(\d{1,2})\s*\.\s*(\d{1,2})\s*\.\s*(\d{4})",
-    flags=re.IGNORECASE,
-)
+# The digits may be apart ('3 1.08.2024'), as in bank_parsers.close_gaps.
+_HEADER_DATE = r"(?<!\d)(\d\s?\d?)\s*\.\s*(\d\s?\d?)\s*\.\s*(\d\s?\d\s?\d\s?\d)(?!\d)"
+HEADER_RANGE_PATTERNS = [
+    re.compile(rf"{_HEADER_DATE}\s*b\s?i\s?s\s*{_HEADER_DATE}", re.IGNORECASE),
+    re.compile(rf"vom\s*{_HEADER_DATE}\D{{0,20}}{_HEADER_DATE}", re.IGNORECASE),
+]
 
 
 def row_period(date_text, statement_month, statement_year):
@@ -223,16 +226,17 @@ def statement_date_range(pdf):
         header = re.sub(r"\s+", " ", get_pdf_header_text(pdf))
     except Exception:
         return None
-    match = HEADER_RANGE_PATTERN.search(header)
-    if not match:
-        return None
-    try:
-        values = [int(v) for v in match.groups()]
-        start = date(values[2], values[1], values[0])
-        end = date(values[5], values[4], values[3])
-    except ValueError:
-        return None
-    return (start, end) if start <= end else None
+    for pattern in HEADER_RANGE_PATTERNS:
+        for match in pattern.finditer(header):
+            try:
+                values = [int(re.sub(r"\s", "", v)) for v in match.groups()]
+                start = date(values[2], values[1], values[0])
+                end = date(values[5], values[4], values[3])
+            except ValueError:
+                continue
+            if start <= end:
+                return start, end
+    return None
 
 
 def normalize_period(start, end):
@@ -280,6 +284,14 @@ def month_days(month, year):
 
 def days_between(start, end):
     return [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
+
+
+def is_booking_day(day):
+    """False for weekends and holidays on which German banks book nothing."""
+    good_friday = easter(day.year) - timedelta(days=2)
+    return day.weekday() < 5 and (day.month, day.day) != (12, 31) and day not in (
+        good_friday, good_friday + timedelta(days=3)
+    )
 
 
 def is_numbered_copy(path):
@@ -518,15 +530,19 @@ def prepare_statement(source, year):
     is taken to cover its own month only; its transactions dated in other
     months can still fill months that no statement covers (see
     select_statements). This keeps a stray early booking from making a
-    monthly statement look like a longer one. Returns False when the
+    monthly statement look like a longer one. The desktop app stores the
+    period with each statement and sets `period_known`. Returns False when the
     statement cannot hold transactions of `year`.
     """
-    header_pdf = source.source
-    if source.kind != KIND_PDF:
-        header_pdf = source.folder / "source_statement.pdf"
-    period = statement_date_range(header_pdf) if header_pdf.exists() else None
-    if period:
-        period = normalize_period(*period)
+    if source.period_known:
+        period = source.period
+    else:
+        header_pdf = source.source
+        if source.kind != KIND_PDF:
+            header_pdf = source.folder / "source_statement.pdf"
+        period = statement_date_range(header_pdf) if header_pdf.exists() else None
+        if period:
+            period = normalize_period(*period)
     year_start, year_end = date(year, 1, 1), date(year, 12, 31)
     if period and (period[1] < year_start or period[0] > year_end):
         return False
@@ -611,6 +627,7 @@ def select_statements(sources, rules, year):
 
     covered_by = {}
     kept = {}       # statement -> list of booleans, one per row
+    row_days = {}   # statement -> the days on which it has transactions
     deferred = []   # (statement, row index, day or None, (month, year)) outside its period
 
     # Pass 1: longest period first, each statement takes the days of its
@@ -618,6 +635,7 @@ def select_statements(sources, rules, year):
     for source in ready:
         dates = [row_date(d, source.month, source.year) for d in source.data["Date"]]
         months = [row_period(d, source.month, source.year) for d in source.data["Date"]]
+        row_days[source] = set(dates)
         start, end = source.period
         new_days = {d for d in days_between(start, end) if d not in covered_by}
         new_months = {(d.month, d.year) for d in new_days}
@@ -635,9 +653,19 @@ def select_statements(sources, rules, year):
         kept[source] = flags
 
     # Pass 2: transactions dated outside their statement's period only fill
-    # months that no statement covers at all.
+    # months that no statement covers at all. The exception are the last days
+    # before the period: when August ends on a weekend, its statement can end
+    # on 30.08. and the next one, '31.08. bis 30.09.', holds the payments of
+    # the 31st. They count unless the earlier statement has that day too.
     claimed = {}
     for source, index, day, month in deferred:
+        if day is not None and 0 < (source.period[0] - day).days <= 3:
+            earlier = covered_by.get(day)
+            month_known = any(d in covered_by for d in days_between(*month_days(*month)))
+            if month_known and (earlier in (None, source) or day not in row_days[earlier]):
+                covered_by[day] = source
+                kept[source][index] = True
+                continue
         start, end = month_days(*month)
         owner = claimed.get(month)
         if owner is None and not any(d in covered_by for d in days_between(start, end)):
@@ -726,7 +754,11 @@ def select_statements(sources, rules, year):
         start, end = month_days(month, year)
         days = days_between(start, end)
         owned = [d for d in days if d in covered_by]
-        if len(owned) < len(days) and all(covered_by[d].from_header for d in owned):
+        # A statement ends on the last booking day: 30.08.2024 was a Friday,
+        # and the bank books payments of the weekend on the next working day.
+        last_booking = max(d for d in days if is_booking_day(d))
+        missing = [d for d in days if d not in covered_by and d <= last_booking]
+        if missing and all(covered_by[d].from_header for d in owned):
             partial.append((month, len(owned), len(days)))
 
     transactions = chosen_rows
@@ -890,6 +922,9 @@ def build_summary_text(year, monthly, category_table, data, skipped, generated_a
 
 
 def draw_annual_chart(year, transactions, monthly, chart_path):
+    # Imported here, so the desktop app starts without matplotlib.
+    from matplotlib.figure import Figure
+
     # A bare Figure draws straight to the PNG without pyplot or a GUI backend,
     # so no window toolkit (Tk on Windows) is needed or opened.
     fig = Figure(figsize=(27, 8), layout="constrained")

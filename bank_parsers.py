@@ -13,6 +13,9 @@ transactions can be checked against the bank's own totals.
 Supported layouts:
     deutsche_bank  Deutsche Bank, and Postbank since its 2023 move to
                    Deutsche Bank's systems ("Buchung / Valuta", +/- amounts)
+    postbank       Postbank until its 2023 move ("Buchung/Wert | Vorgang/
+                   Buchungsinformation | Soll | Haben", signed amounts).
+                   Built from published descriptions of the layout only.
     commerzbank    Commerzbank ("Buchungsdatum:" blocks, "zu Ihren Lasten /
                    zu Ihren Gunsten" columns, trailing minus for debits)
     ing            ING ("Buchung / Verwendungszweck / Betrag (EUR)",
@@ -26,17 +29,21 @@ Supported layouts:
                    Gutschrift" columns)
 """
 
+import hashlib
 import logging
 import re
 from dataclasses import dataclass, field
 from datetime import date
+from io import BytesIO
 
 import pdfplumber
+from pdfminer.pdffont import TrueTypeFont
 import pandas as pd
 
 
 SUPPORTED_BANKS = {
     "deutsche_bank": "Deutsche Bank / Postbank",
+    "postbank": "Postbank (until 2023)",
     "sparkasse": "Sparkasse",
     "commerzbank": "Commerzbank",
     "ing": "ING",
@@ -115,7 +122,14 @@ class Line:
 
 def lines_from_page(page, y_tolerance=3):
     """Group a pdfplumber page's words into lines, top to bottom."""
-    words = page.extract_words(x_tolerance=2, y_tolerance=y_tolerance)
+    return _lines_from_tidy(without_false_spaces(page), y_tolerance)
+
+
+def _lines_from_tidy(page, y_tolerance=3):
+    return lines_from_words(page.extract_words(x_tolerance=2, y_tolerance=y_tolerance), y_tolerance)
+
+
+def lines_from_words(words, y_tolerance=3):
     words.sort(key=lambda word: (round(word["top"]), word["x0"]))
 
     lines = []
@@ -136,14 +150,190 @@ def lines_from_page(page, y_tolerance=3):
         lines.append(current)
 
     return [
-        Line(
-            [
-                Word(word["text"], word["x0"], word["x1"])
-                for word in sorted(line, key=lambda w: w["x0"])
-            ]
+        close_line_gaps(
+            Line(
+                [
+                    Word(word["text"], word["x0"], word["x1"])
+                    for word in sorted(line, key=lambda w: w["x0"])
+                ]
+            )
         )
         for line in lines
     ]
+
+
+# --- Words and numbers that fall apart ---------------------------------------
+
+# Some statements move certain pairs of characters closer together, above all
+# '11'. The text behind the page can then hold a gap that nobody sees:
+# '- 20,1 1', 'vom 3 1.08.2024', 'Ka rtenzahlung'. An amount with a gap is not
+# recognised, so its payment would be missing.
+
+def without_false_spaces(page):
+    """The page without spaces between characters that touch each other."""
+    false, chars = set(), page.chars
+    for index in range(1, len(chars) - 1):
+        before, space, after = chars[index - 1:index + 2]
+        if space["text"].isspace() and abs(before["top"] - after["top"]) < 1:
+            if -0.5 * after["size"] < after["x0"] - before["x1"] < 0.1 * after["size"]:
+                false.add(id(space))
+    return page.filter(lambda item: id(item) not in false) if false else page
+
+
+_LAYOUT_WORDS = (
+    "kartenzahlung", "bargeldauszahlung", "sepa", "lastschrift", "lastschrifteinzug", "überweisung",
+    "echtzeitüberweisung", "dauerauftrag", "gutschrift", "verwendungszweck", "kundenreferenz",
+    "kontoauszug", "buchung", "valuta", "saldo",
+)
+_DATE = r"\d ?\d ?\. ?\d ?\d ?\."
+_GAPS = [
+    # The decimals at the end of a line: '20,1 1', with or without a sign behind.
+    re.compile(r"(?<=\d) ?, ?\d ?\d(?= ?[+-]?(?: ?[SH])?$)"),
+    # The dates at the beginning of a payment, and the period in the header.
+    re.compile(rf"^{_DATE}(?= {_DATE}|(?: ?\d){{4}}\b)"),
+    re.compile(rf"(?<=^\d\d\.\d\d\. ){_DATE}"),
+    re.compile(rf"\b(?<=vom |bis |per ){_DATE}(?: ?\d){{4}}\b", re.IGNORECASE),
+    re.compile(
+        r"(?<!\w)(?:" + "|".join(" ?".join(word) for word in sorted(_LAYOUT_WORDS, key=len, reverse=True)) + r")(?!\w)",
+        re.IGNORECASE,
+    ),
+]
+# '- 1 1 1,09': only next to a 1, as other gaps may separate two numbers.
+_SIGNED_END = re.compile(r"[+-] ?(\d[\d. ]*,\d\d)$")
+
+
+def close_gaps(text):
+    """
+    Close gaps inside amounts, dates and the words of the form.
+
+    >>> close_gaps("0 1.1 1. 01.1 1. SE PA Lastschrift - 1 1,1 1")
+    '01.11. 01.11. SEPA Lastschrift - 11,11'
+    """
+    for pattern in _GAPS:
+        text = pattern.sub(lambda match: match.group().replace(" ", ""), text)
+    signed = _SIGNED_END.search(text)
+    if signed:
+        closed = re.sub(r"(?<=1) (?=\d)|(?<=\d) (?=1)", "", signed.group(1))
+        if re.fullmatch(AMOUNT_CORE, closed):
+            text = text[:signed.start(1)] + closed
+    return text
+
+
+def page_text(page):
+    """The text of a pdfplumber page, with the gaps closed."""
+    return _text_of_tidy(without_false_spaces(page))
+
+
+def _text_of_tidy(page):
+    text = page.extract_text(x_tolerance=2) or ""
+    return "\n".join(close_gaps(line) for line in text.split("\n"))
+
+
+def close_line_gaps(line):
+    """close_gaps for a line with positions: joins the words concerned."""
+    text = line.text
+    closed = close_gaps(text)
+    if closed == text:
+        return line
+    words, position = [], 0
+    for word in line.words:
+        if words and closed[position:position + 1] == " ":
+            position += 1
+        elif words:
+            words[-1] = Word(words[-1].text + word.text, words[-1].x0, word.x1)
+            position += len(word.text)
+            continue
+        words.append(word)
+        position += len(word.text)
+    return Line(words)
+
+
+# --- Wrong character codes ---------------------------------------------------
+
+# Deutsche Bank statements until July 2023 look right, but the text stored for
+# copying and searching is wrong: '01.07.2023' is stored as '0NK0TK2023' and
+# 'Valuta' as 'saluta'. The bank's software took the number of a character for
+# the position of a glyph in the standard Macintosh glyph order, where position
+# 46 (the number of '.') is 'K'. Only some characters of a font are affected.
+_MAC_GLYPHS = {
+    **{number: chr(number + 29) for number in range(3, 98)},
+    **{98 + i: ch for i, ch in enumerate("ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü")},
+}
+
+
+def wrong_code(character):
+    """What the faulty statements store instead of a character."""
+    return _MAC_GLYPHS.get(ord(character))
+
+
+def repair_character_map(stored, true_maps=()):
+    """
+    The corrected {code: character} map of a font, or None if it is fine.
+
+    The true character follows from the code itself, which is the character's
+    number or its glyph position (29 lower), or from the font file. It is used
+    only when every stored character is either right or wrong in the known way.
+    """
+    guesses = [{code: chr(code + shift) for code in stored if 32 < code + shift < 127} for shift in (0, 29)]
+    guesses += [{code: ch for code, ch in guess.items() if code in stored and "!" <= ch <= "~"} for guess in true_maps]
+
+    for guess in guesses:
+        right = sum(stored[code] == ch for code, ch in guess.items())
+        wrong = sum(stored[code] == wrong_code(ch) for code, ch in guess.items())
+        if wrong and len(guess) >= 0.6 * len(stored) and right + wrong >= 0.95 * len(guess):
+            return {**stored, **guess}
+    return None
+
+
+def _repair_font(font):
+    character_map = getattr(getattr(font, "unicode_map", None), "cid2unichr", None)
+    if not character_map or getattr(font, "codes_checked", False):
+        return font
+    font.codes_checked = True
+    true_maps = []
+    if isinstance(getattr(font, "cid2unicode", None), dict):
+        true_maps.append(font.cid2unicode)
+    if getattr(font, "fontfile", None) is not None:
+        try:
+            embedded = TrueTypeFont("", BytesIO(font.fontfile.get_data())).create_unicode_map()
+            true_maps.append(embedded.cid2unichr)
+        except Exception:  # a font file without its own character table
+            pass
+    font.stored_codes = dict(character_map)
+    repaired = repair_character_map(font.stored_codes, true_maps)
+    if repaired:
+        character_map.update(repaired)
+    return font
+
+
+def open_pdf(filepath):
+    """pdfplumber.open, with the character codes of the fonts repaired."""
+    pdf = pdfplumber.open(filepath)
+    get_font = pdf.rsrcmgr.get_font
+    pdf.rsrcmgr.get_font = lambda *args: _repair_font(get_font(*args))
+    return pdf
+
+
+def describe_fonts(filepath, max_pages=2):
+    """The character codes of the fonts, for the report on an unread PDF."""
+    fonts = {}
+    with pdfplumber.open(filepath) as pdf:
+        get_font = pdf.rsrcmgr.get_font
+
+        def remember(objid, spec):
+            font = _repair_font(get_font(objid, spec))
+            fonts[id(font)] = font
+            return font
+
+        pdf.rsrcmgr.get_font = remember
+        for page in pdf.pages[:max_pages]:
+            page.chars  # reads the page and loads its fonts
+    result = []
+    for font in fonts.values():
+        stored = getattr(font, "stored_codes", {})
+        codes = " ".join(f"{code}:{ch}" for code, ch in sorted(stored.items())[:130])
+        result.append(f"{type(font).__name__}, {len(stored)} codes: {codes}")
+    return result
 
 
 # A monthly statement is a few pages and well under a megabyte. The limits
@@ -167,7 +357,7 @@ def pdf_limit_problem(filepath, max_bytes=MAX_PDF_BYTES, max_pages=MAX_PDF_PAGES
             f"{max_bytes // 1024 // 1024} MB are not processed."
         )
 
-    with pdfplumber.open(filepath) as pdf:
+    with open_pdf(filepath) as pdf:
         pages = len(pdf.pages)
     if pages > max_pages:
         return (
@@ -184,8 +374,94 @@ def read_pdf_lines(filepath):
     if problem:
         raise PdfLimitError(problem)
 
-    with pdfplumber.open(filepath) as pdf:
-        return [lines_from_page(page) for page in pdf.pages]
+    return [[Line(list(line.words)) for line in lines] for lines, _ in _read_pages(filepath)]
+
+
+def read_page_texts(filepath, max_pages=None):
+    """The text of each page, as pdfplumber puts it together."""
+    key = _file_key(filepath)
+    if key != _last_read[0] and max_pages:
+        with open_pdf(filepath) as pdf:
+            return [page_text(page) for page in pdf.pages[:max_pages]]
+    return [text for _, text in _read_pages(filepath)][:max_pages]
+
+
+# The last PDF read, as (key, pages). Reading the characters of a page takes
+# most of the time, and one statement is looked at several times: for its
+# period, its payments and its balances.
+_last_read = (None, None)
+
+
+def _file_key(filepath):
+    with open(filepath, "rb") as file:
+        return hashlib.sha256(file.read()).digest()
+
+
+def _read_pages(filepath):
+    """[(lines, text)] of every page."""
+    global _last_read
+    key = _file_key(filepath)
+    last_key, pages = _last_read
+    if key != last_key:
+        pages = []
+        with open_pdf(filepath) as pdf:
+            for page in pdf.pages:
+                tidy = without_false_spaces(page)
+                pages.append((_lines_from_tidy(tidy), _text_of_tidy(tidy)))
+                page.close()  # frees the characters of the page
+        _last_read = (key, pages)
+    return pages
+
+
+def read_pdf_lines_again(filepath, max_pages=MAX_PDF_PAGES):
+    """
+    Like read_pdf_lines, with PDFium, the PDF library of the Chrome browser.
+
+    For PDFs whose text pdfplumber cannot read or takes apart wrongly.
+    """
+    import pypdfium2
+
+    document = pypdfium2.PdfDocument(str(filepath))
+    try:
+        if len(document) > max_pages:
+            raise PdfLimitError(f"The PDF has {len(document)} pages.")
+        return [lines_from_words(_pdfium_words(page)) for page in document]
+    finally:
+        document.close()
+
+
+def _pdfium_words(page):
+    """The words of a page with the positions pdfplumber would give."""
+    textpage = page.get_textpage()
+    rotation = page.get_rotation()
+    words, current, space = [], None, False
+
+    for index in range(textpage.count_chars()):
+        letter = textpage.get_text_range(index, 1)
+        if not letter.strip() or ord(letter[0]) < 32:
+            space = True
+            continue
+        left, bottom, right, top = textpage.get_charbox(index, loose=True)
+        # A turned page keeps its text upright only when it is shown.
+        if rotation == 90:
+            left, right, top = bottom, top, left
+        elif rotation == 180:
+            left, right, top = -right, -left, bottom
+        elif rotation == 270:
+            left, right, top = -top, -bottom, -right
+        else:
+            top = -top
+        size = abs(right - left)
+        # A space counts only when it can be seen (see without_false_spaces).
+        widest = 0.1 * size if space else 2
+        space = False
+        if current and abs(top - current["top"]) <= 3 and -size <= left - current["x1"] <= widest:
+            current["text"] += letter
+            current["x1"] = right
+        else:
+            current = {"text": letter, "x0": left, "x1": right, "top": top}
+            words.append(current)
+    return words
 
 
 def normalize(text):
@@ -390,7 +666,7 @@ def statement_end_date(text):
     date_pattern = r"(\d{1,2})\.(\d{1,2})\.(\d{4})"
 
     candidates = [
-        rf"{date_pattern}\s+bis\s+{date_pattern}",
+        rf"{date_pattern}\s*bis\s*{date_pattern}",
         rf"neuer\s+kontostand\s+vom\s+{date_pattern}",
         rf"kontoauszug\s+vom\s+{date_pattern}",
         rf"erstellt\s+am\s+{date_pattern}",
@@ -777,7 +1053,151 @@ def parse_sparkasse(pages, header_text=""):
     return _finish("sparkasse", transactions, _flatten(pages))
 
 
+# --- Postbank (layout until 2023) and unknown layouts ------------------------
+
+POSTBANK_TABLE = re.compile(r"^buchung\s*/?\s*wert\s*vorgang\s*/\s*buchungsinformation", re.IGNORECASE)
+POSTBANK_TX = re.compile(
+    rf"^(?P<booking>\d{{2}}\.\d{{2}}\.)\s*[/ ]\s*\d{{2}}\.\d{{2}}\.\s*"
+    rf"(?P<desc>.*?)\s*(?P<amount>[+-]?\s?{AMOUNT_CORE})$"
+)
+# The totals under the table, and the lines at the foot of a page.
+POSTBANK_STOP = re.compile(
+    r"^(kontonummer\s+blz|summe\s+zahlungs|dispositionskredit\s+zins|kontokorrentkredit\s+summe"
+    r"|eingeräumte\s+kontoüberziehung|zinssatz\s+für|(anlagen?\s+)?neuer\s+kontostand"
+    r"|auszug\s+(jahr\s+)?seite|seite\s+\d|bic\s*\(swift\)"
+    r"|postbank\b.*(niederlassung|\bag\b)|wichtige\s+hinweise)",
+    re.IGNORECASE,
+)
+
+
+def is_old_postbank(pages):
+    return any(POSTBANK_TABLE.match(normalize(line.text)) for page in pages for line in page)
+
+
+def _balance_below(lines, label, last=False):
+    """
+    The balance printed on or under the line with `label`. That line also
+    holds other columns ('10,40 %  1  EUR + 512,30'), so the amount after
+    'EUR' counts, otherwise the last one that is no percentage.
+    """
+    found = None
+    for index, line in enumerate(lines):
+        text = normalize(line.text)
+        if label not in text.lower():
+            continue
+        candidates = [text[text.lower().index(label) + len(label):]]
+        candidates += [normalize(l.text) for l in lines[index + 1:index + 3]]
+        for candidate in candidates:
+            if POSTBANK_TX.match(candidate):
+                break
+            amounts = re.findall(rf"EUR\s*([+-]?\s?{AMOUNT_CORE})", candidate) or re.findall(
+                rf"([+-]?\s?{AMOUNT_CORE})(?!\s*%|\d)", candidate
+            )
+            if amounts:
+                found = parse_german_amount(amounts[-1])
+                break
+        if found is not None and not last:
+            return found
+    return found
+
+
+def parse_postbank(pages, header_text=""):
+    """
+    Postbank until its 2023 move: '02.03./02.03. Gutschrift + 980,00', then
+    the payee and the purpose on the lines below. When an amount has no
+    sign, its column decides: under 'Soll' is money out.
+    """
+    end_date = statement_end_date(header_text)
+    transactions = []
+    started = False
+
+    for page in pages:
+        active = False
+        debit_x1 = credit_x1 = None
+
+        for line in page:
+            text = normalize(line.text)
+            if POSTBANK_TABLE.match(text):
+                started = active = True
+                for word in line.words:
+                    if word.text.lower() == "soll":
+                        debit_x1 = word.x1
+                    elif word.text.lower() == "haben":
+                        credit_x1 = word.x1
+                continue
+
+            match = POSTBANK_TX.match(text) if started else None
+            if match:
+                active = True
+                printed = match.group("amount")
+                amount = parse_german_amount(printed)
+                if printed[0] not in "+-" and debit_x1 is not None and credit_x1 is not None:
+                    right = line.words[-1].x1
+                    if abs(right - debit_x1) < abs(right - credit_x1):
+                        amount = -amount
+                transactions.append(
+                    {
+                        "Date": infer_year(match.group("booking"), end_date),
+                        "Description": match.group("desc"),
+                        "Amount": amount,
+                    }
+                )
+            elif POSTBANK_STOP.match(text):
+                active = False
+            elif active and transactions:
+                transactions[-1]["Description"] += " " + text
+
+    lines = _flatten(pages)
+    return _finish(
+        "postbank", transactions, lines,
+        _balance_below(lines, "alter kontostand"),
+        _balance_below(lines, "neuer kontostand", last=True),
+    )
+
+
+GENERAL_TX = re.compile(
+    rf"^(?P<date>\d{{2}}\.\d{{2}}\.(?:\d{{4}}|\d{{2}}(?=\s))?)\s*(?:[/ ]\s*\d{{2}}\.\d{{2}}\.(?:\d{{4}}|\d{{2}}(?=\s))?)?\s*"
+    rf"(?P<desc>.*?)\s*(?P<amount>[+-]?\s?{AMOUNT_CORE}\s?[+-]?\s?[SH]?)$"
+)
+BALANCE_LINE = re.compile(r"\b(saldo|kontostand)\b", re.IGNORECASE)
+
+
+def read_unknown_layout(pages):
+    """
+    Read lines of the form 'date (date) text amount' in any layout.
+
+    Returns a ParsedStatement only when the payments add up to the printed
+    balances. Otherwise None: a guess must not look like a correct result.
+    """
+    header_text = "\n".join(line.text for line in pages[0]) if pages else ""
+    end_date = statement_end_date(header_text)
+    transactions = []
+    for line in _flatten(pages):
+        text = normalize(line.text)
+        match = GENERAL_TX.match(text)
+        if match and not BALANCE_LINE.search(match.group("desc")):
+            day = match.group("date")
+            if len(day) == 8:
+                day = f"{day[:6]}20{day[6:]}"
+            transactions.append(
+                {
+                    "Date": day if len(day) == 10 else infer_year(day, end_date),
+                    "Description": match.group("desc"),
+                    "Amount": parse_german_amount(match.group("amount")),
+                }
+            )
+        elif transactions and not BALANCE_LINE.search(text) and len(transactions[-1]["Description"]) < 300:
+            transactions[-1]["Description"] += " " + text
+
+    if not transactions:
+        return None
+    parsed = _finish("unknown", transactions, _flatten(pages))
+    status, _ = check_balances(parsed.to_dataframe(), parsed.opening_balance, parsed.closing_balance)
+    return parsed if status == "ok" else None
+
+
 PARSERS = {
+    "postbank": parse_postbank,
     "sparkasse": parse_sparkasse,
     "commerzbank": parse_commerzbank,
     "ing": parse_ing,
