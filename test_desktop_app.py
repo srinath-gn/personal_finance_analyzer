@@ -9,7 +9,7 @@ import json
 import logging
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -367,11 +367,11 @@ class UnreadPdfTests(unittest.TestCase):
                             "added": f"2026-12-30T10:00:0{m}", "transactions": payments})
                     ledger = insights.build_ledger(StatementStore(folder), RuleSet.from_files(PUBLIC_RULES))
                     self.assertEqual((set(ledger.used), ledger.not_used), ({"aug", "sep"}, {}))
-                    self.assertEqual(ledger.partial, {})
+                    self.assertEqual(ledger.partial, [])
                     self.assertEqual(ledger.transactions["Amount"].sum(), -35.0)
 
     def test_month_that_ends_on_a_weekend_is_complete(self):
-        for end, expected in (("2024-08-30", {}), ("2024-08-29", {(2024, 8): (29, 31)})):
+        for end, expected in (("2024-08-30", []), ("2024-08-29", [((2024, 8), "Deutsche Bank", 29, 31)])):
             with self.subTest(end):
                 store = StatementStore(self.path.parent / end)
                 for month, period, day in ((8, ["2024-08-01", end], "20.08.2024"), (9, ["2024-09-01", "2024-09-30"], "01.09.2024")):
@@ -580,8 +580,162 @@ class InsightTests(ExampleCase):
     def test_nothing_added_yet(self):
         workspace = Workspace(self.folder / "empty", PUBLIC_RULES)
         self.assertIsNone(workspace.view("Year", None))
-        self.assertEqual(workspace.statements(), {"rows": [], "missing": []})
+        self.assertEqual(workspace.statements(), {"rows": [], "missing": [], "accounts": [], "without_account": []})
         self.assertEqual(workspace.payees()["payees"], [])
+
+
+GIRO, SAVINGS, SECOND = "DE00100000000000001111", "DE00200000000000002222", "DE00100000000000003333"
+
+
+class AccountTests(unittest.TestCase):
+    """Statements of several accounts. All payments are made up."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.workspace = Workspace(self.folder / "data", PUBLIC_RULES, today=lambda: date(2026, 4, 3))
+
+    def add(self, name, month, payments, account=GIRO, bank="ING", opening=None, closing=None, **more):
+        last = (date(2026, month + 1, 1) - timedelta(days=1)).day
+        record = {
+            "format": 1, "reader": statement_store.READER_VERSION, "id": name, "name": f"{name}.pdf", "path": None,
+            "bank": bank, "account": account, "month": month, "year": 2026,
+            "period": [f"2026-{month:02d}-01", f"2026-{month:02d}-{last}"], "added": "2026-04-01T00:00:00",
+            "balance": "ok", "opening": opening, "closing": closing, "difference": None, "report": None,
+            "transactions": [[f"{day:02d}.{month:02d}.2026", text, amount] for day, text, amount in payments], **more,
+        }
+        if account == "not stored":
+            del record["account"]
+        self.workspace.store.restore(record)
+        return record
+
+    def figures(self, month="2026-03", span="Month"):
+        view = self.workspace.view(span, month)
+        return view["income"], insights.eur(sum(category["sum"] for category in view["categories"]))
+
+    def missing(self):
+        return [(m["month"], m["account"]) for m in self.workspace.statements()["missing"]]
+
+    def test_account_in_the_letterhead(self):
+        def account(*texts):
+            return bank_parsers.find_account([[bank_parsers.Line.from_text(text) for text in texts]])
+
+        row = "02.03. 02.03. Überweisung IBAN DE11 1111 1111 1111 1111 11 - 5,00"
+        self.assertEqual(account("Auszug Seite von IBAN Alter Saldo", "3 1 2 DE00 1000 0000 0000 0011 11 EUR + 13,16", row), GIRO)
+        self.assertEqual(account("Kontonummer 0000001111 / IBAN DE00100000000000001111", row), GIRO)
+        self.assertEqual(account("USt-IdNr. DE123456789", "Extra-Konto Nummer 0000001111"), "0000001111")
+        self.assertEqual(account("Konto-Nr.: 1111 00"), "0000111100")
+        self.assertIsNone(account("Kontoauszug Nummer 011 / 2026 vom 01.03.2026", row))
+
+    def test_two_accounts_read_from_pdfs(self):
+        payments = {GIRO: [(date(2026, 11, 3), "EDEKA", "Einkauf", -20.0)], SAVINGS: [(date(2026, 11, 4), "LIDL", "Einkauf", -5.0)]}
+        for iban, rows in payments.items():
+            pages = example_statements._ing_pages(11, rows, 100, 100 + rows[0][3])
+            pages = [[text.replace("Girokonto Nummer 0000000000", f"IBAN {iban}") for text in page] for page in pages]
+            example_statements.write_pdf(self.folder / f"{iban}.pdf", pages)
+            record = quiet(self.workspace.store.add, self.folder / f"{iban}.pdf")
+            self.assertEqual((record["account"], record["balance"]), (iban, "ok"))
+        self.assertEqual(self.figures("2026-11"), ("€0.00", "€25.00"))
+
+    def test_same_month_of_two_accounts_is_added_together(self):
+        self.add("a", 3, [(1, "GEHALT BEISPIEL GMBH", 3000.0), (5, "EDEKA", -100.0)])
+        self.assertEqual(self.workspace.view("Month", None)["accounts"], [])
+        self.add("b", 3, [(6, "LIDL", -40.0)], account=SAVINGS)
+        self.add("c", 3, [(7, "ALDI", -2.0)], account=SECOND)
+        self.assertEqual(self.figures(), ("€3,000.00", "€142.00"))
+        self.assertEqual(self.workspace.view("Month", None)["accounts"], ["ING ··1111", "ING ··2222", "ING ··3333"])
+        self.assertFalse(any(row["not_used"] for row in self.workspace.statements()["rows"]))
+
+    def test_one_account_is_still_counted_once(self):
+        payments = [(5, "EDEKA", -100.0)]
+        self.add("a", 3, payments)
+        self.add("copy", 3, payments)
+        self.add("number only", 3, payments, account="0000001111")
+        self.assertEqual(self.figures(), ("€0.00", "€100.00"))
+        self.assertEqual(self.workspace.statements()["accounts"], [])
+
+    def test_transfer_to_the_own_iban_is_not_spending(self):
+        self.add("a", 3, [(5, "EDEKA", -100.0), (30, f"Überweisung an M. Muster IBAN {SAVINGS[:4]} {SAVINGS[4:]}", -500.0)])
+        self.assertEqual(self.figures(), ("€0.00", "€600.00"))
+        self.add("b", 3, [(31, "Gutschrift M. Muster", 500.0)], account=SAVINGS)
+        self.assertEqual(self.figures(), ("€0.00", "€100.00"))
+        self.assertIn("1 transfer between own accounts and deposits, €500.00", self.workspace.view("Month", None)["neutral"])
+        transfers = next(c for c in self.workspace.payees()["categories"] if c["name"] == "Transfers")
+        self.assertEqual(transfers["amount"], "€500.00")
+
+    def test_transfer_that_arrives_in_the_next_month(self):
+        self.add("a", 2, [(27, "Dauerauftrag Max Mustermann Miete", -400.0)])
+        self.add("b", 3, [(2, "Gutschrift Max Mustermann Miete", 400.0), (3, "HAUSVERWALTUNG LINDENHOF", -380.0)], account=SAVINGS)
+        self.assertEqual(self.figures("2026-02"), ("€0.00", "€0.00"))
+        self.assertEqual(self.figures("2026-03"), ("€0.00", "€380.00"))
+
+    def test_one_side_is_called_a_transfer(self):
+        self.add("a", 3, [(5, "Umbuchung Sparen", -300.0)])
+        self.add("b", 3, [(5, "Gutschrift Muster", 300.0)], account=SAVINGS)
+        self.assertEqual(self.figures(), ("€0.00", "€0.00"))
+
+    def test_the_same_amount_alone_is_no_transfer(self):
+        self.add("a", 3, [(5, "Kartenzahlung EDEKA", -50.0), (6, "Überweisung Erika Huber", -70.0),
+                          (7, "Kartenzahlung Hofladen Meier", -20.0), (8, "Überweisung Max Mustermann", -90.0)])
+        self.add("b", 3, [(6, "Gutschrift Tim Voss", 50.0), (7, "Gutschrift Anna Weber", 70.0),
+                          (8, "Gutschrift Hofladen Meier", 20.0), (20, "Gutschrift Max Mustermann", 90.0)], account=SAVINGS)
+        self.assertEqual(self.figures(), ("€230.00", "€230.00"))
+
+    def test_transfer_with_a_third_account_is_not_paired(self):
+        self.add("a", 3, [(5, f"Überweisung Max Mustermann IBAN {SECOND}", -90.0)])
+        self.add("b", 3, [(6, "Gutschrift Max Mustermann", 90.0)], account=SAVINGS)
+        self.add("c", 3, [(6, "EDEKA", -1.0)], account=SECOND)
+        self.assertEqual(self.figures(), ("€90.00", "€1.00"))
+
+    def test_a_chosen_category_wins_and_a_renamed_one_is_used(self):
+        self.add("a", 3, [(5, "Überweisung Max Mustermann", -90.0)])
+        self.add("b", 3, [(6, "Gutschrift Max Mustermann", 90.0)], account=SAVINGS)
+        self.workspace.rename_category("Transfers", "Between my accounts")
+        self.assertEqual({p["category"] for p in self.workspace.payees()["payees"]}, {"Between my accounts"})
+        self.workspace.assign("expense|max mustermann", "Dining")
+        self.assertEqual(self.figures(), ("€0.00", "€90.00"))
+        quick = self.workspace.ledger.transactions
+        fresh = Workspace(self.folder / "data", PUBLIC_RULES, today=self.workspace.today)
+        pd.testing.assert_frame_equal(quick, fresh.ledger.transactions)
+
+    def test_missing_statement_of_one_account(self):
+        for month in (1, 2, 3):
+            self.add(f"a{month}", month, [(5, "EDEKA", -1.0)])
+        self.add("b1", 1, [(5, "LIDL", -1.0)], account=SAVINGS, opening=10.0, closing=9.0)
+        self.assertEqual(self.missing(), [("2026-02", "ING ··2222"), ("2026-03", "ING ··2222")])
+        self.add("b3", 3, [(5, "LIDL", -1.0)], account=SAVINGS, opening=5.0, closing=4.0)
+        self.assertEqual(self.missing(), [("2026-02", "ING ··2222")])
+        alert = self.workspace.view("Month", "2026-02")["alerts"][0]
+        self.assertEqual((alert["title"], alert["name"]), ("Missing statement: February, ING ··2222", "February"))
+        # The balance did not change in February, so there was no statement.
+        self.add("b3", 3, [(5, "LIDL", -1.0)], account=SAVINGS, opening=9.0, closing=8.0)
+        self.assertEqual(self.missing(), [])
+
+    def test_closed_account_is_not_missed(self):
+        self.workspace.today = lambda: date(2026, 9, 3)
+        for month in range(1, 9):
+            self.add(f"a{month}", month, [(5, "EDEKA", -1.0)])
+        self.add("b", 4, [(5, "LIDL", -1.0)], account=SAVINGS)
+        self.assertEqual(self.missing(), [])
+
+    def test_statements_stored_without_their_account(self):
+        self.add("old1", 1, [(5, "EDEKA", -1.0)], account="not stored", opening=10.0, closing=9.0)
+        self.add("old2", 2, [(5, "EDEKA", -2.0)], account="not stored", opening=9.0, closing=7.0)
+        self.assertEqual(self.workspace.statements()["without_account"], [])
+        # The balance connects: the same account.
+        self.add("new", 3, [(5, "EDEKA", -3.0)], opening=7.0, closing=4.0)
+        self.assertEqual(self.workspace.statements()["accounts"], [])
+        # It does not connect: another account, counted as well.
+        self.add("other", 2, [(5, "LIDL", -40.0)], account=SECOND, opening=500.0, closing=460.0)
+        self.assertEqual(self.figures("2026-02"), ("€0.00", "€42.00"))
+        self.assertEqual(self.workspace.statements()["without_account"], ["Jan 2026", "Feb 2026"])
+
+    def test_iban_is_not_sent_to_the_page(self):
+        self.add("a", 3, [(5, "EDEKA", -1.0)])
+        self.add("b", 3, [(5, "LIDL", -1.0)], account=SAVINGS)
+        pages = [self.workspace.statements(), self.workspace.view("Year", None), self.workspace.statement_detail("a")]
+        self.assertNotIn(GIRO, json.dumps(pages))
 
 
 class CategoryChangeTests(ExampleCase):

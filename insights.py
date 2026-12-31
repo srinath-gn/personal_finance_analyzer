@@ -2,20 +2,23 @@
 The figures behind the desktop app: the payments of all statements, and the
 month, quarter and year views calculated from them.
 
-The method is that of the year-end review: each day is taken from exactly
-one statement, own-account transfers are neutral, and categories always use
-the current rules.
+The method is that of the year-end review: each day of an account is taken
+from exactly one statement, own-account transfers are neutral, and categories
+always use the current rules. The accounts are added together.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from itertools import product
 
 import pandas as pd
 
 from annual_review import eur, month_label, select_statements
 from categorizer import FIXED, OTHER
 from finance_analyzer import FinanceAnalyzer
+from own_transfers import mark_own_transfers
 from payees import CASH_NAME, is_no_payee, name_payees
+from statement_store import account_labels, balances_connect, group_accounts
 
 MONTHS = [
     "January", "February", "March", "April", "May", "June",
@@ -24,6 +27,7 @@ MONTHS = [
 SPANS = {"Month": 1, "Quarter": 3, "Year": 12}
 NO_CATEGORY = "No category"
 COLOURED_CATEGORIES = 5
+MONTHS_UNTIL_CLOSED = 3
 
 
 def whole_eur(amount):
@@ -76,10 +80,11 @@ class Ledger:
     covered: set                 # (year, month) with at least one covered day
     used: dict                   # statement id -> [(year, month), ...] it supplied
     not_used: dict               # statement id -> reason
-    partial: dict                # (year, month) -> (covered days, days in month)
+    partial: list                # [((year, month), account, covered days, days in month)]
     checks: list                 # [((year, month), message)] statements that disagree
     names: list = field(default_factory=list)  # the Payee of each payment, before any rule
     payees: list | None = None   # payee_list, once it has been asked for
+    accounts: list = field(default_factory=list)  # one AccountMonths for each account
 
     @property
     def years(self):
@@ -100,6 +105,65 @@ class Ledger:
         last_finished = (today.year, today.month - 1) if today.month > 1 else (today.year - 1, 12)
         return [m for m in month_range(min(self.covered), last_finished) if m not in self.covered]
 
+    @property
+    def labels(self):
+        """{statement id: name of its account}, empty when there is only one account."""
+        if len(self.accounts) < 2:
+            return {}
+        return {statement_id: a.label for a in self.accounts for statement_id in a.statements}
+
+    def missing_accounts(self, today):
+        """[(month, account)] for months that only some of the accounts cover."""
+        if len(self.accounts) < 2:
+            return []
+        last_finished = (today.year, today.month - 1) if today.month > 1 else (today.year - 1, 12)
+        found = [
+            (month, account.label) for account in self.accounts
+            for month in account.gaps + account.overdue(last_finished)
+            if month in self.covered
+        ]
+        return sorted(found)
+
+
+@dataclass
+class AccountMonths:
+    """The months for which one account has statements."""
+
+    label: str
+    statements: list   # their ids
+    gaps: list         # months between two statements whose balances do not connect
+    last: tuple        # the last month with a statement
+    length: int        # months in its longest statement
+
+    def overdue(self, last_finished):
+        """
+        The months after the last statement, once the next one is due. An
+        account without statements for longer is taken as closed.
+        """
+        months = month_range(next_month(self.last), last_finished)
+        return months if self.length <= len(months) <= self.length + MONTHS_UNTIL_CLOSED - 1 else []
+
+
+def account_months(label, records, used):
+    """AccountMonths of the statements of one account; None when none is used."""
+    spans = sorted(
+        (min(used[r["id"]]), max(used[r["id"]]), r["id"]) for r in records if used.get(r["id"])
+    )
+    if not spans:
+        return None
+    by_id = {r["id"]: r for r in records}
+    gaps = []
+    last, latest = spans[0][1], by_id[spans[0][2]]
+    for first, end, statement_id in spans[1:]:
+        between = month_range(next_month(last), first)[:-1]
+        # Banks send no statement for a month without payments.
+        if between and not balances_connect(latest, by_id[statement_id]):
+            gaps += between
+        if end >= last:
+            last, latest = end, by_id[statement_id]
+    length = max(len(month_range(first, end)) for first, end, _ in spans)
+    return AccountMonths(label, [r["id"] for r in records], gaps, last, length)
+
 
 def statement_years(reports):
     years = set()
@@ -113,25 +177,30 @@ def statement_years(reports):
     return sorted(years)
 
 
-def build_ledger(store, rules, payee_names=None):
+def build_ledger(store, rules, payee_names=None, own_account="Transfers"):
     """
     Combine the stored statements. `payee_names` maps the matched words of a
-    payee the user has assigned to the name shown for it.
+    payee the user has assigned to the name shown for it, and `own_account`
+    is the category for transfers between own accounts.
     """
-    frames, covered, used, not_used, partial, checks = [], set(), {}, {}, {}, []
+    frames, covered, used, not_used, partial, checks = [], set(), {}, {}, [], []
+    records = list(store.records.values())
+    accounts = group_accounts(records)
+    labels = account_labels(records, accounts)
 
-    for year in statement_years(store.reports()):
+    for year, account in product(statement_years(store.reports()), sorted(labels)):
         reports = store.reports()
         id_of = {id(report): statement_id for statement_id, report in reports.items()}
         id_by_name = {report.name: statement_id for statement_id, report in reports.items()}
-        data = select_statements(list(reports.values()), rules, year)
+        mine = [report for statement_id, report in reports.items() if accounts[statement_id] == account]
+        data = select_statements(mine, rules, year)
 
         for report, months in data.used:
             used.setdefault(id_of[id(report)], []).extend((year, m) for m in sorted(months))
         for name, reason in data.not_used + data.failed:
             not_used.setdefault(id_by_name[name], reason)
         covered.update((year, month) for month in data.covered)
-        partial.update({(year, month): (days, total) for month, days, total in data.partial})
+        partial += [((year, month), labels[account], days, total) for month, days, total in data.partial]
         for month in range(1, 13):
             prefix = f"{month_label(month, year)}: "
             checks += [
@@ -140,7 +209,7 @@ def build_ledger(store, rules, payee_names=None):
                 if text.startswith(prefix)
             ]
         if not data.transactions.empty:
-            frames.append(data.transactions.assign(Year=year))
+            frames.append(data.transactions.assign(Year=year, Account=account))
 
     not_used = {key: reason for key, reason in not_used.items() if key not in used}
     transactions = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
@@ -153,11 +222,19 @@ def build_ledger(store, rules, payee_names=None):
         for _, group in transactions.groupby("Direction"):
             found.update(zip(group.index, name_payees(group["Description"])))
         names = [found[index] for index in transactions.index]
+        mark_own_transfers(transactions, names, own_account)
         add_payees(transactions, names, payee_names or {})
-    return Ledger(transactions, covered, used, not_used, partial, checks, names)
+    months = [
+        account_months(labels[account], [r for r in records if accounts[r["id"]] == account], used)
+        for account in sorted(labels)
+    ]
+    return Ledger(
+        transactions, covered, used, not_used, partial, checks, names,
+        accounts=[account for account in months if account],
+    )
 
 
-def with_rules(ledger, rules, payee_names=None):
+def with_rules(ledger, rules, payee_names=None, own_account="Transfers"):
     """
     The same payments with other rules. Which statement supplies a day and
     how a payee is called in it do not depend on the rules, so this is much
@@ -166,6 +243,7 @@ def with_rules(ledger, rules, payee_names=None):
     transactions = ledger.transactions.copy()
     if not transactions.empty:
         FinanceAnalyzer(transactions, "", rules).categorize()
+        mark_own_transfers(transactions, ledger.names, own_account)
         add_payees(transactions, ledger.names, payee_names or {})
     return replace(ledger, transactions=transactions, payees=None)
 
@@ -383,6 +461,20 @@ def alerts(ledger, records, period, rows, today):
                 "text": f"{name} is not included in these figures. Please add the statement to complete the period.",
                 "action": f"Add the {name} statement",
                 "month": month_key(month),
+                "name": name,
+            })
+
+    for month, account in ledger.missing_accounts(today):
+        if month in wanted:
+            name = MONTHS[month[1] - 1]
+            found.append({
+                "kind": "missing",
+                "title": f"Missing statement: {name}, {account}",
+                "text": f"The figures of {name} do not include this account. "
+                        "If it had no payments in that month, nothing is missing.",
+                "action": f"Add the {name} statement",
+                "month": month_key(month),
+                "name": name,
             })
 
     for statement_id, months in ledger.used.items():
@@ -397,12 +489,12 @@ def alerts(ledger, records, period, rows, today):
                 "statement": statement_id,
             })
 
-    for month, (days, total) in sorted(ledger.partial.items()):
+    for month, account, days, total in sorted(ledger.partial):
         if month in wanted and month < (today.year, today.month):
             name = MONTHS[month[1] - 1]
             found.append({
                 "kind": "partial",
-                "title": f"Incomplete month: {name}",
+                "title": f"Incomplete month: {name}" + (f", {account}" if ledger.labels else ""),
                 "text": f"The statements cover {days} of {total} days.",
                 "action": "Add statements",
                 "month": month_key(month),
@@ -481,12 +573,20 @@ def build_view(ledger, records, rules, span, month, today):
         "spending": eur(figures["spending"]) if span == "Month" else whole_eur(figures["spending"]),
         "categories": category_rows(rows, rules, colour_order(ledger, year)),
         "neutral": neutral_note(rows),
+        "accounts": period_accounts(ledger, period),
     })
     return view
 
 
+def period_accounts(ledger, period):
+    """The accounts added together in this period; empty when there is only one."""
+    labels, wanted = ledger.labels, set(period)
+    return sorted({labels[i] for i, months in ledger.used.items() if labels and wanted & set(months)})
+
+
 def neutral_note(rows):
-    neutral = rows[rows["Group"] == "Neutral"]
+    # A transfer that is seen on both accounts is one transfer.
+    neutral = rows[(rows["Group"] == "Neutral") & ~rows["Second_Side"]]
     if neutral.empty:
         return ""
     count = len(neutral)
@@ -577,7 +677,7 @@ def category_list(ledger, rules, own_names):
                 {"key": f"{direction}|{match}" if match else None, "name": name}
                 for direction, match, name in sums.sort_values(ascending=False).index
             ]
-            total = float(mine.loc[mine["Year"] == year, "Abs_Amount"].sum())
+            total = float(mine.loc[(mine["Year"] == year) & ~mine["Second_Side"], "Abs_Amount"].sum())
         result.append({
             "name": category.name,
             "type": category_type(category),
