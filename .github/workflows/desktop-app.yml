@@ -120,8 +120,10 @@ jobs:
           archive: false
           retention-days: 14
 
+  # Runs for every pull request, so a release does not try it for the first
+  # time. Only a release gets the files.
   release:
-    if: github.event_name == 'release'
+    name: release files
     needs: [test, build]
     runs-on: ubuntu-latest
     permissions:
@@ -130,7 +132,16 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
-      - run: gh release upload "$TAG" Finance-Analyzer-*.zip --repo "$GITHUB_REPOSITORY"
+          # The files are ZIPs themselves and must stay packed.
+          skip-decompress: true
+      - name: Check that both ZIP files are there
+        run: |
+          for file in Finance-Analyzer-Windows.zip Finance-Analyzer-Mac.zip; do
+            unzip -tq "$file"
+          done
+      - name: Attach them to the release
+        if: github.event_name == 'release'
+        run: gh release upload "$TAG" Finance-Analyzer-*.zip --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}

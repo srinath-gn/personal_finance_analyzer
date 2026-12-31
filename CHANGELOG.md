@@ -9,6 +9,9 @@ Notable changes to this project are documented here.
 ### Changed
 - Saving a category takes about a sixth of the time. Only the payments that the change can affect are categorized again, and the statements are not combined anew.
 
+### Fixed
+- The downloads for Windows and Mac are attached to a release automatically. For 2.0.0 this step failed.
+
 ## [2.0.0] - 2026-12-31
 
 The first version with a desktop app. The command line tools work as before.
