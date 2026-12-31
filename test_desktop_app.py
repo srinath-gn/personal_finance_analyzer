@@ -751,6 +751,9 @@ class ApiTests(ExampleCase):
         self.api.set_theme("Unknown")
         again = app.Api(self.folder / "app", self.folder / "rules.json")
         self.assertEqual(again.get_state()["theme"], "Navy")
+        # The first scheme was called "Brand" before.
+        self.api._own.store.save_setting("theme", "Brand")
+        self.assertEqual(self.api.get_state()["theme"], "Lavender")
 
     def test_answers_can_be_sent_to_the_page(self):
         self.api._current = self.workspace

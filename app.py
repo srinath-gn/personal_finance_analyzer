@@ -45,7 +45,7 @@ from workspace import ChangeError, Workspace
 PROJECT_FOLDER = Path(__file__).resolve().parent
 PAGE = PROJECT_FOLDER / "app_ui" / "index.html"
 PUBLIC_RULES = PROJECT_FOLDER / "rules" / "default_categories.json"
-THEMES = ("Brand", "Navy", "Graphite")
+THEMES = ("Lavender", "Navy", "Graphite")
 MAX_FOLDER_FILES = 500
 PDF_FILTER = ("PDF files (*.pdf)",)
 

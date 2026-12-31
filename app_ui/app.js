@@ -14,7 +14,7 @@ const FIRST_PAYMENTS = 5;
 const NO_CATEGORY = "No category";
 const TYPES = { fixed: "Fixed cost", flexible: "Flexible spending", neutral: "Not spending", income: "Income" };
 const THEMES = {
-  Brand: ["#4f5d75", "#dbcfea", "#ef8354"],
+  Lavender: ["#4f5d75", "#dbcfea", "#ef8354"],
   Navy: ["#1f3a5f", "#d6e2ef", "#5b9bd5"],
   Graphite: ["#33383f", "#e1e4e8", "#3f9c96"],
 };

@@ -19,7 +19,7 @@ The first version with a desktop app. The command line tools work as before.
 - Payees are named after the merchant. A payment provider (Klarna, SumUp, Zettle, PayPal, Wise) or a city is no longer shown as the payee. When a statement prints no merchant, each payment is listed on its own.
 - Postbank statements in the layout used until 2023. Other unknown layouts are read only when the payments match the printed balances.
 - Missing months, unreadable PDFs, balance differences and payees without a category are listed with a button that leads to the next step.
-- Three colour schemes: Brand, Navy and Graphite.
+- Three colour schemes: Lavender, Navy and Graphite.
 - Example statements with made-up data, to try the app without your own PDFs.
 - `private_categories.json` can hold your own `categories` and `payees`. Existing files work unchanged.
 - Windows and Mac builds and the tests run on GitHub for each pull request (`.github/workflows/desktop-app.yml`).
