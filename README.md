@@ -59,7 +59,7 @@ python -m pip install -r requirements-app.txt
 python app.py
 ```
 
-This also works on Linux.
+This should also work on Linux, but the app window is not tested there regularly.
 
 ### Where your data is stored
 
