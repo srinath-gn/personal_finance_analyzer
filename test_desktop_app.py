@@ -703,7 +703,7 @@ class AccountTests(unittest.TestCase):
         self.add("a", 3, [(5, "Überweisung Max Mustermann Haushalt", -90.0), (9, "Überweisung Max Mustermann Urlaub", -60.0)])
         self.add("b", 3, [(6, "Gutschrift Max Mustermann Haushalt", 90.0), (9, "Gutschrift Max Mustermann Urlaub", 60.0)], account=SAVINGS)
         self.assertEqual(self.figures(), ("€0.00", "€0.00"))
-        self.workspace.assign_words("expense|max mustermann", "Urlaub", "Holidays", "Dining")
+        self.workspace.assign_words("expense|max mustermann", ["Urlaub"], "Holidays", "Dining")
         self.assertEqual(self.figures(), ("€0.00", "€60.00"))
         self.workspace.undo()
         self.assertEqual(self.figures(), ("€0.00", "€0.00"))
@@ -808,15 +808,15 @@ class CategoryChangeTests(ExampleCase):
         key = "expense|alex beispiel"
         self.assertEqual(self.payee("Alex Beispiel")["count"], 4)
 
-        found = workspace.find_payments(key, "Sparplan-Depot")
+        found = workspace.find_payments(key, ["Sparplan-Depot"])
         self.assertEqual((found["count"], found["name"], found["others"]), (2, "Sparplan-Depot", []))
-        self.assertEqual(workspace.find_payments(key, "Depot")["others"], [{"name": "Lidl", "count": 1}])
+        self.assertEqual(workspace.find_payments(key, ["Depot"])["others"], [{"name": "Lidl", "count": 1}])
         self.assertFalse(workspace.private_rules_file.exists())
 
         # An assigned name must not win against the picked words, which are shorter.
         workspace.assign(key, "Shopping")
-        self.assertEqual(workspace.assign_words(key, "Miete", "Rent", "Housing")["key"], "expense|miete")
-        workspace.assign_words(key, "sparplan depot", "", "Savings plan", "neutral")
+        self.assertEqual(workspace.assign_words(key, ["Miete"], "Rent", "Housing")["key"], "expense|miete")
+        workspace.assign_words(key, ["sparplan depot"], "", "Savings plan", "neutral")
         self.assertEqual(
             {(p["name"], p["direction"]): (p["category"], p["count"], p["chosen"]) for p in workspace.payees()["payees"]},
             {
@@ -830,7 +830,7 @@ class CategoryChangeTests(ExampleCase):
 
         workspace.assign("expense|miete", "Utilities & Telecom")  # the words stay picked
         self.assertTrue(self.payee("Rent")["chosen"])
-        workspace.assign_words("expense|miete", "Miete Wohnung", "Flat", "Housing")  # other words replace them
+        workspace.assign_words("expense|miete", ["Miete Wohnung"], "Flat", "Housing")  # other words replace them
         self.assertEqual(
             [p["match"] for p in self.saved_rules()["payees"]], ["alex beispiel", "sparplan depot", "miete wohnung"]
         )
@@ -839,11 +839,36 @@ class CategoryChangeTests(ExampleCase):
         workspace.unassign("expense|miete")
         self.assertEqual(self.payee("Alex Beispiel")["count"], 2)
 
-        for words, name in (("  // ", ""), ("Ausgleich", "x" * 61)):
+        for words, name in (([], ""), (["  // "], ""), (["Ausgleich"], "x" * 61)):
             with self.assertRaises(ChangeError):
                 workspace.assign_words(key, words, name, "Housing")
         with self.assertRaises(ChangeError):
-            workspace.assign_words(key, "not printed anywhere", "", "Housing")
+            workspace.assign_words(key, ["not printed anywhere"], "", "Housing")
+
+    def test_picked_words_need_not_be_next_to_each_other(self):
+        record = json.loads(json.dumps(next(iter(self.workspace.store.records.values()))))
+        month = f"{record['month']:02d}.{record['year']}"
+        record.update(id="parts", transactions=[
+            [f"01.{month}", "Dauerauftrag Alex Beispiel Miete 4711 Garage Nord", -60.0],
+            [f"02.{month}", "Dauerauftrag Alex Beispiel Garage / Miete 4712", -65.0],
+            [f"03.{month}", "Dauerauftrag Alex Beispiel Miete Wohnung", -900.0],
+            [f"04.{month}", "Dauerauftrag Alex Beispiel Garagentor Miete", -5.0],
+        ])
+        self.workspace.store.remove_all()
+        self.workspace.store.restore(record)
+        key = "expense|alex beispiel"
+        found = self.workspace.find_payments(key, ["Miete", "Garage"])
+        self.assertEqual((found["count"], found["name"]), (2, "Miete Garage"))
+        new = self.workspace.assign_words(key, ["Miete", "Garage"], "Garage", "Housing")["key"]
+        self.assertEqual(new, "expense|miete + garage")
+        self.assertEqual((self.payee("Garage")["count"], self.payee("Alex Beispiel")["count"]), (2, 2))
+        self.assertEqual(len(self.workspace.payee_payments(new)["payments"]), 2)
+        fresh = Workspace(self.folder / "data", PUBLIC_RULES, today=lambda: EXAMPLE_TODAY)
+        self.assertEqual(self.workspace.payees(), fresh.payees())
+        self.workspace.assign(new, "Shopping")
+        self.assertEqual([p["match"] for p in self.saved_rules()["payees"]], ["miete + garage"])
+        self.workspace.unassign(new)
+        self.assertEqual(self.payee("Alex Beispiel")["count"], 4)
 
     def test_assigning_again_replaces_the_first_choice(self):
         key = self.payee("Hofladen Meier")["key"]

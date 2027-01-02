@@ -12,7 +12,7 @@ from datetime import date
 from pathlib import Path
 
 import insights
-from categorizer import OTHER, RuleConfigError, RuleSet, loosen, normalize
+from categorizer import OTHER, PARTS, RuleConfigError, RuleSet, loosen, normalize, payee_words
 from payees import display_name
 from statement_store import StatementStore, write_json
 
@@ -76,7 +76,7 @@ class Workspace:
         try:
             self._rules = RuleSet.from_files(self.public_rules_file, self.private_rules_file)
             payee_names = {
-                loosen(normalize(p["match"])): (p.get("name") or p["match"], p.get("chosen") is True)
+                payee_words(p): (p.get("name") or p["match"], p.get("chosen") is True)
                 for p in self._private().get("payees", [])
             }
             own_account = self._renamed().get(OWN_ACCOUNT, OWN_ACCOUNT)
@@ -289,14 +289,15 @@ class Workspace:
     def _with_words(self, data, payee, words, name, category):
         """
         Identify payments by `words`, which the user has picked from one of
-        them, instead of by the payee the app has found. Returns the new payee.
+        them, instead of by the payee the app has found. `words` is a list;
+        words next to each other are one item. Returns the new payee.
         """
-        match = loosen(normalize(words))
+        match = PARTS.join(dict.fromkeys(part for part in (loosen(normalize(w)) for w in words) if part))
         if not match:
             raise ChangeError("Please select at least one word.")
         if payee["chosen"]:  # the new words replace the ones picked before
             data["payees"] = self._without(data, payee)
-        name = " ".join(str(name or "").split()) or display_name(words)
+        name = " ".join(str(name or "").split()) or display_name(" ".join(words))[:MAX_PAYEE_LENGTH].strip()
         if len(name) > MAX_PAYEE_LENGTH:
             raise ChangeError(f"Please use at most {MAX_PAYEE_LENGTH} characters for the name.")
         new = {"key": f"{payee['direction']}|{match}", "name": name, "chosen": True}
@@ -362,7 +363,7 @@ class Workspace:
         direction, match = payee["key"].split("|", 1)
         return [
             p for p in data.get("payees", [])
-            if not (loosen(normalize(p["match"])) == match and p.get("direction", "any") in (direction, "any"))
+            if not (payee_words(p) == match and p.get("direction", "any") in (direction, "any"))
         ]
 
     def _assign(self, data, payee, category):
