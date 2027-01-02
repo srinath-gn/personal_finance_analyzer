@@ -13,6 +13,7 @@ from datetime import date
 from pathlib import Path
 from unittest import mock
 
+import pandas as pd
 from pdfminer.pdftypes import PDFStream
 
 import app
@@ -595,6 +596,116 @@ class CategoryChangeTests(ExampleCase):
         self.assertFalse(self.workspace.private_rules_file.exists())
         with self.assertRaises(ChangeError):
             self.workspace.undo()
+
+    def test_quick_recalculation_equals_a_complete_one(self):
+        workspace = self.workspace
+        hofladen, edeka = self.payee("Hofladen Meier")["key"], self.payee("Edeka Center")["key"]
+        merchants = {"version": 1, "merchants": [["Dining", "expense", ["lidl"]], ["Shopping", "any", ["edeka"]]]}
+        rules_file = workspace.private_rules_file
+        for name, change in {
+            "assign": lambda: workspace.assign(hofladen, "Groceries"),
+            "assign again": lambda: workspace.assign(hofladen, "Dining"),
+            "replace a standard rule": lambda: workspace.assign(edeka, "Shopping"),
+            "new category": lambda: workspace.assign(hofladen, "Farm shop", "flexible"),
+            "type": lambda: workspace.set_category_type("Farm shop", "fixed"),
+            "type of a standard category": lambda: workspace.set_category_type("Groceries", "neutral"),
+            "rename": lambda: workspace.rename_category("Groceries", "Food"),
+            "undo": workspace.undo,
+            "unassign": lambda: workspace.unassign(edeka),
+            "delete": lambda: workspace.delete_category("Farm shop"),
+            "file changed by hand": lambda: rules_file.write_text(json.dumps(merchants), encoding="utf-8"),
+            "order changed by hand": lambda: rules_file.write_text(json.dumps(
+                {**merchants, "merchants": [["Shopping", "any", ["center"]], *merchants["merchants"][::-1]]}), encoding="utf-8"),
+            "remove a statement": lambda: workspace.remove_statement(next(iter(workspace.store.records))),
+        }.items():
+            with self.subTest(name):
+                workspace.payees()
+                change()
+                quick = workspace.ledger
+                fresh = Workspace(self.folder / "data", PUBLIC_RULES, today=lambda: EXAMPLE_TODAY)
+                pd.testing.assert_frame_equal(quick.transactions, fresh.ledger.transactions)
+                self.assertEqual(workspace.payees(), fresh.payees())
+                self.assertEqual(workspace.view("Year", None), fresh.view("Year", None))
+
+    def test_words_picked_by_the_user_split_a_payee(self):
+        """One name in three kinds of payments, which need three categories."""
+        record = json.loads(json.dumps(next(iter(self.workspace.store.records.values()))))
+        month = f"{record['month']:02d}.{record['year']}"
+        record.update(id="one-name", transactions=[
+            [f"01.{month}", "Dauerauftrag Alex Beispiel Miete Wohnung Nr. 12", -950.0],
+            [f"02.{month}", "Überweisung Alex Beispiel Sparplan Depot 4711", -200.0],
+            [f"03.{month}", "Überweisung ALEX BEISPIEL Sparplan-Depot 4712", -250.0],
+            [f"04.{month}", "Überweisung Alex Beispiel Ausgleich Urlaub", -80.0],
+            [f"05.{month}", "Gutschrift Alex Beispiel Sparplan Depot", 20.0],
+            [f"06.{month}", "Kartenzahlung Lidl sagt Danke Depot", -30.0],
+        ])
+        workspace = self.workspace
+        workspace.store.remove_all()
+        workspace.store.restore(record)
+        key = "expense|alex beispiel"
+        self.assertEqual(self.payee("Alex Beispiel")["count"], 4)
+
+        found = workspace.find_payments(key, ["Sparplan-Depot"])
+        self.assertEqual((found["count"], found["name"], found["others"]), (2, "Sparplan-Depot", []))
+        self.assertEqual(workspace.find_payments(key, ["Depot"])["others"], [{"name": "Lidl", "count": 1}])
+        self.assertFalse(workspace.private_rules_file.exists())
+
+        # An assigned name must not win against the picked words, which are shorter.
+        workspace.assign(key, "Shopping")
+        self.assertEqual(workspace.assign_words(key, ["Miete"], "Rent", "Housing")["key"], "expense|miete")
+        workspace.assign_words(key, ["sparplan depot"], "", "Savings plan", "neutral")
+        self.assertEqual(
+            {(p["name"], p["direction"]): (p["category"], p["count"], p["chosen"]) for p in workspace.payees()["payees"]},
+            {
+                ("Rent", "expense"): ("Housing", 1, True),
+                ("Sparplan Depot", "expense"): ("Savings plan", 2, True),
+                ("Alex Beispiel", "expense"): ("Shopping", 1, False),
+                ("Alex Beispiel", "income"): ("Refunds & Reimbursements", 1, False),
+                ("Lidl", "expense"): ("Groceries", 1, False),
+            },
+        )
+
+        workspace.assign("expense|miete", "Utilities & Telecom")  # the words stay picked
+        self.assertTrue(self.payee("Rent")["chosen"])
+        workspace.assign_words("expense|miete", ["Miete Wohnung"], "Flat", "Housing")  # other words replace them
+        self.assertEqual(
+            [p["match"] for p in self.saved_rules()["payees"]], ["alex beispiel", "sparplan depot", "miete wohnung"]
+        )
+        workspace.undo()
+        self.assertEqual(self.payee("Rent")["category"], "Utilities & Telecom")
+        workspace.unassign("expense|miete")
+        self.assertEqual(self.payee("Alex Beispiel")["count"], 2)
+
+        for words, name in (([], ""), (["  // "], ""), (["Ausgleich"], "x" * 61)):
+            with self.assertRaises(ChangeError):
+                workspace.assign_words(key, words, name, "Housing")
+        with self.assertRaises(ChangeError):
+            workspace.assign_words(key, ["not printed anywhere"], "", "Housing")
+
+    def test_picked_words_need_not_be_next_to_each_other(self):
+        record = json.loads(json.dumps(next(iter(self.workspace.store.records.values()))))
+        month = f"{record['month']:02d}.{record['year']}"
+        record.update(id="parts", transactions=[
+            [f"01.{month}", "Dauerauftrag Alex Beispiel Miete 4711 Garage Nord", -60.0],
+            [f"02.{month}", "Dauerauftrag Alex Beispiel Garage / Miete 4712", -65.0],
+            [f"03.{month}", "Dauerauftrag Alex Beispiel Miete Wohnung", -900.0],
+            [f"04.{month}", "Dauerauftrag Alex Beispiel Garagentor Miete", -5.0],
+        ])
+        self.workspace.store.remove_all()
+        self.workspace.store.restore(record)
+        key = "expense|alex beispiel"
+        found = self.workspace.find_payments(key, ["Miete", "Garage"])
+        self.assertEqual((found["count"], found["name"]), (2, "Miete Garage"))
+        new = self.workspace.assign_words(key, ["Miete", "Garage"], "Garage", "Housing")["key"]
+        self.assertEqual(new, "expense|miete + garage")
+        self.assertEqual((self.payee("Garage")["count"], self.payee("Alex Beispiel")["count"]), (2, 2))
+        self.assertEqual(len(self.workspace.payee_payments(new)["payments"]), 2)
+        fresh = Workspace(self.folder / "data", PUBLIC_RULES, today=lambda: EXAMPLE_TODAY)
+        self.assertEqual(self.workspace.payees(), fresh.payees())
+        self.workspace.assign(new, "Shopping")
+        self.assertEqual([p["match"] for p in self.saved_rules()["payees"]], ["miete + garage"])
+        self.workspace.unassign(new)
+        self.assertEqual(self.payee("Alex Beispiel")["count"], 4)
 
     def test_assigning_again_replaces_the_first_choice(self):
         key = self.payee("Hofladen Meier")["key"]

@@ -104,6 +104,24 @@ def _whole_word_pattern(phrase: str) -> re.Pattern:
     return re.compile(r"(?<![a-z0-9äöüß])" + re.escape(phrase) + r"(?![a-z0-9äöüß])")
 
 
+PARTS = " + "  # between words of a payment that are not next to each other
+
+
+def payee_words(entry: dict) -> str:
+    """
+    The words that identify a payee of the private file, as its rule uses
+    them. Words the user has picked can have several parts ('miete + berlin'),
+    which must all appear, in any order.
+    """
+    text = normalize(entry.get("match"))
+    parts = text.split(PARTS) if entry.get("chosen") is True else [text]
+    return PARTS.join(part for part in map(loosen, parts) if part)
+
+
+def _all_parts_pattern(parts: list[str]) -> re.Pattern:
+    return re.compile("^" + "".join(f"(?=.*{_whole_word_pattern(part).pattern})" for part in parts))
+
+
 def _contains_pattern(keyword: str) -> re.Pattern:
     return re.compile(re.escape(keyword))
 
@@ -146,6 +164,7 @@ class RuleSet:
         self.rules = rules
         self.payment_wrappers = payment_wrappers
         self.fixed_markers = fixed_markers
+        self._found = {}  # (description, sign of the amount) -> (rule or None, result)
 
     @property
     def category_names(self) -> list[str]:
@@ -308,18 +327,20 @@ class RuleSet:
              "category": "Groceries", "direction": "expense"}
 
         'match' must appear in the description as whole words, ignoring
-        punctuation. Longer matches are tried first.
+        punctuation. Longer matches are tried first. Words the user has
+        picked from a payment ("chosen": true) come before all others. They
+        can have several parts, see payee_words.
         """
         entries = private.get("payees", [])
         if not isinstance(entries, list):
             raise RuleConfigError("Private rules: 'payees' must be a list")
 
-        rules = []
+        rules, chosen = [], set()
         for index, entry in enumerate(entries, start=1):
             where = f"Private rules, payee #{index}"
             if not isinstance(entry, dict):
                 raise RuleConfigError(f"{where}: must be an object")
-            phrase = loosen(normalize(entry.get("match")))
+            phrase = payee_words(entry)
             if not phrase:
                 raise RuleConfigError(f"{where}: 'match' is missing or empty")
             name = former_names.get(entry.get("category"), entry.get("category"))
@@ -330,13 +351,22 @@ class RuleSet:
                 raise RuleConfigError(
                     f"{where} ('{phrase}'): direction must be one of {sorted(DIRECTIONS)}"
                 )
-            pattern = _whole_word_pattern(phrase)
-            rules.append(Rule(categories[name], direction, phrase, "private", pattern, pattern, phrase))
+            if entry.get("chosen") is True:
+                chosen.add((phrase, direction))
+            parts = phrase.split(PARTS)
+            pattern = _whole_word_pattern(phrase) if len(parts) == 1 else _all_parts_pattern(parts)
+            rules.append(
+                Rule(categories[name], direction, phrase, "private", pattern, pattern, max(parts, key=len))
+            )
 
         # A rule for a payment provider ('klarna bank') comes after the shops.
         from payees import is_no_payee
 
-        return sorted(rules, key=lambda rule: (is_no_payee(rule.keyword), -len(rule.keyword)))
+        def order(rule):
+            first = (rule.keyword, rule.direction) in chosen
+            return not first, not first and is_no_payee(rule.keyword), -len(rule.keyword)
+
+        return sorted(rules, key=order)
 
     @staticmethod
     def _private_rules(private: dict, categories: dict[str, Category], former_names: dict) -> list[Rule]:
@@ -385,6 +415,27 @@ class RuleSet:
                 )
         return rules
 
+    def reuse_results(self, previous: "RuleSet") -> None:
+        """
+        Take over the results of `previous` that these rules cannot change:
+        the rule that decided is still there, and no new rule matches. After
+        one new rule, almost all payments keep their result.
+        """
+        old, new = set(previous.rules), set(self.rules)
+        if (
+            [rule for rule in previous.rules if rule in new] != [rule for rule in self.rules if rule in old]
+            or previous.payment_wrappers != self.payment_wrappers
+        ):
+            return
+        added = [rule for rule in self.rules if rule not in old]
+        for (description, sign), (decided, result) in previous._found.items():
+            if decided is not None and decided not in new:
+                continue
+            text = normalize(description)
+            loose_text = loosen(text) if added else ""
+            if not any(self._direction_ok(r.direction, sign) and r.matches(text, loose_text) for r in added):
+                self._found[description, sign] = decided, result
+
     @staticmethod
     def _direction_ok(direction: str, amount: float) -> bool:
         if direction == "income":
@@ -394,19 +445,25 @@ class RuleSet:
         return True
 
     def classify(self, description, amount) -> CategoryResult:
-        text = normalize(description)
-        loose_text = loosen(text)
         try:
             amount = float(amount)
         except (TypeError, ValueError):
             amount = 0.0
+        key = ("" if description is None else str(description), (amount > 0) - (amount < 0))
+        if key not in self._found:
+            self._found[key] = self._classify(*key)
+        return self._found[key][1]
 
+    def _classify(self, description, amount):
+        """(the rule that decides or None, result)"""
+        text = normalize(description)
+        loose_text = loosen(text)
         for rule in self.rules:
             if not self._direction_ok(rule.direction, amount):
                 continue
             if rule.matches(text, loose_text):
                 category = rule.category
-                return CategoryResult(
+                return rule, CategoryResult(
                     category=category.name,
                     matched_by=rule.source,
                     matched_keyword=rule.keyword,
@@ -416,9 +473,9 @@ class RuleSet:
 
         for wrapper, pattern in self.payment_wrappers:
             if pattern.search(text):
-                return CategoryResult(OTHER, "payment_wrapper", wrapper, False, False)
+                return None, CategoryResult(OTHER, "payment_wrapper", wrapper, False, False)
 
-        return CategoryResult(OTHER, "fallback", "", False, False)
+        return None, CategoryResult(OTHER, "fallback", "", False, False)
 
     def expense_type(self, description, result: CategoryResult) -> str:
         if result.neutral:

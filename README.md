@@ -607,7 +607,7 @@ The private file can also hold these two optional lists. The desktop app writes 
 ```
 
 - `categories` adds a category, or changes a public one with the same name. `replaces` renames a public category.
-- `payees` assigns one payee. `match` must appear in the description as whole words; punctuation is ignored.
+- `payees` assigns one payee. `match` must appear in the description as whole words; punctuation is ignored. Entries with `"chosen": true` hold words you selected yourself in the app and come before all others. Words that are not next to each other are joined with ` + `, for example `"miete + garage"`; all of them must appear.
 
 Use specific merchant phrases rather than broad fragments, payment references, account numbers, or generic payment-provider names.
 

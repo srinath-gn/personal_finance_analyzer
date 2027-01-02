@@ -12,7 +12,8 @@ from datetime import date
 from pathlib import Path
 
 import insights
-from categorizer import OTHER, RuleConfigError, RuleSet, loosen, normalize
+from categorizer import OTHER, PARTS, RuleConfigError, RuleSet, loosen, normalize, payee_words
+from payees import display_name
 from statement_store import StatementStore, write_json
 
 OWN_ACCOUNT = "Transfers"  # standard category for money moved between own accounts
@@ -23,6 +24,7 @@ CATEGORY_TYPES = {
     "income": {"fixed": False, "neutral": False},
 }
 MAX_NAME_LENGTH = 40
+MAX_PAYEE_LENGTH = 60
 
 
 class ChangeError(ValueError):
@@ -37,6 +39,9 @@ class Workspace:
         self.today = today
         self.rules_error = None
         self._cache_key = None
+        self._rules = None
+        self._ledger = None
+        self._ledger_revision = None  # of the statements in the ledger
         self._undo = None
         self._lock = threading.RLock()
 
@@ -66,11 +71,12 @@ class Workspace:
             return
 
         self.rules_error = None
+        previous = self._rules
         payee_names = {}
         try:
             self._rules = RuleSet.from_files(self.public_rules_file, self.private_rules_file)
             payee_names = {
-                loosen(normalize(p["match"])): p.get("name") or p["match"]
+                payee_words(p): (p.get("name") or p["match"], p.get("chosen") is True)
                 for p in self._private().get("payees", [])
             }
         except (RuleConfigError, ChangeError) as error:
@@ -78,7 +84,13 @@ class Workspace:
             # statements: continue with the public rules and say why.
             self._rules = RuleSet.from_files(self.public_rules_file)
             self.rules_error = str(error)
-        self._ledger = insights.build_ledger(self.store, self._rules, payee_names)
+        if previous and self.store.records:
+            self._rules.reuse_results(previous)
+        if self._ledger_revision == self.store.revision:
+            self._ledger = insights.with_rules(self._ledger, self._rules, payee_names)
+        else:
+            self._ledger = insights.build_ledger(self.store, self._rules, payee_names)
+            self._ledger_revision = self.store.revision
         self._cache_key = key
 
     @property
@@ -242,17 +254,71 @@ class Workspace:
             else:
                 self._require(category)
             self._assign(data, payee, category)
-            self._save_rules(data)
+            self._save_assigned(data, payee, category)
+        return self._assigned_message(payee, category, new_type)
 
-            changed = next(
-                (p for p in insights.payee_list(self.ledger) if p["key"] == payee_key), None
-            )
-            if changed is None or changed["category"] != category:
-                self.undo()
-                raise ChangeError(f"{payee['name']} could not be assigned to “{category}”.")
+    def _save_assigned(self, data, payee, category):
+        """Save, and take it back when the payee did not get the category."""
+        self._save_rules(data)
+        changed = next((p for p in insights.payee_list(self.ledger) if p["key"] == payee["key"]), None)
+        if changed is None or changed["category"] != category:
+            self.undo()
+            raise ChangeError(f"{payee['name']} could not be assigned to “{category}”.")
+
+    @staticmethod
+    def _assigned_message(payee, category, new_type):
         if new_type is not None:
             return f"“{category}” has been created. {payee['name']} has been assigned to it."
         return f"{payee['name']} has been assigned to “{category}”."
+
+    def _with_words(self, data, payee, words, name, category):
+        """
+        Identify payments by `words`, which the user has picked from one of
+        them, instead of by the payee the app has found. `words` is a list;
+        words next to each other are one item. Returns the new payee.
+        """
+        match = PARTS.join(dict.fromkeys(part for part in (loosen(normalize(w)) for w in words) if part))
+        if not match:
+            raise ChangeError("Please select at least one word.")
+        if payee["chosen"]:  # the new words replace the ones picked before
+            data["payees"] = self._without(data, payee)
+        name = " ".join(str(name or "").split()) or display_name(" ".join(words))[:MAX_PAYEE_LENGTH].strip()
+        if len(name) > MAX_PAYEE_LENGTH:
+            raise ChangeError(f"Please use at most {MAX_PAYEE_LENGTH} characters for the name.")
+        new = {"key": f"{payee['direction']}|{match}", "name": name, "chosen": True}
+        self._assign(data, new, category)
+        return new
+
+    def find_payments(self, payee_key, words):
+        """What the words would identify, before anything is saved."""
+        with self._lock:
+            payee = self._payee(payee_key)
+            data = self._private()
+            # The category does not matter for which payments are found.
+            new = self._with_words(data, payee, words, "", next(iter(self.rules.categories)))
+            try:
+                rules = RuleSet.from_dicts(json.loads(self.public_rules_file.read_text(encoding="utf-8")), data)
+            except RuleConfigError as error:
+                raise ChangeError(f"The category file is not valid. {error}") from error
+            rules.reuse_results(self.rules)
+            direction, match = new["key"].split("|", 1)
+            return {
+                "name": new["name"],
+                **insights.payments_with(self.ledger, rules, direction, match, payee_key),
+            }
+
+    def assign_words(self, payee_key, words, name, category, new_type=None):
+        """Assign all payments with these words to a category, under this name."""
+        with self._lock:
+            payee = self._payee(payee_key)
+            data = self._private()
+            if new_type is not None:
+                category = self._add_category(data, category, new_type)
+            else:
+                self._require(category)
+            new = self._with_words(data, payee, words, name, category)
+            self._save_assigned(data, new, category)
+        return {"message": self._assigned_message(new, category, new_type), "key": new["key"]}
 
     def unassign(self, payee_key):
         """Take back the user's choice; the standard rules apply again."""
@@ -266,6 +332,8 @@ class Workspace:
                 raise ChangeError(f"You have not assigned a category to {payee['name']}.")
             data["payees"] = kept
             self._save_rules(data)
+        if payee["chosen"]:
+            return f"Your words and category for {payee['name']} have been removed."
         return f"Your category for {payee['name']} has been removed."
 
     def _payee(self, payee_key):
@@ -280,13 +348,14 @@ class Workspace:
         direction, match = payee["key"].split("|", 1)
         return [
             p for p in data.get("payees", [])
-            if not (loosen(normalize(p["match"])) == match and p.get("direction", "any") in (direction, "any"))
+            if not (payee_words(p) == match and p.get("direction", "any") in (direction, "any"))
         ]
 
     def _assign(self, data, payee, category):
         direction, match = payee["key"].split("|", 1)
         kept = self._without(data, payee)
-        kept.append({"name": payee["name"], "match": match, "category": category, "direction": direction})
+        entry = {"name": payee["name"], "match": match, "category": category, "direction": direction}
+        kept.append({**entry, "chosen": True} if payee["chosen"] else entry)
         data["payees"] = kept
 
     def _require(self, name):
