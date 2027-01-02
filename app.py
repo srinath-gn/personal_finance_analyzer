@@ -266,6 +266,14 @@ class Api:
         return {"message": self._current.assign(payee_key, category, new_type)}
 
     @answer
+    def find_payments(self, payee_key, words):
+        return self._current.find_payments(payee_key, words)
+
+    @answer
+    def assign_words(self, payee_key, words, name, category, new_type=None):
+        return self._current.assign_words(payee_key, words, name, category, new_type)
+
+    @answer
     def unassign(self, payee_key):
         return {"message": self._current.unassign(payee_key)}
 

@@ -34,6 +34,7 @@ const app = {
   after: [],        // keys to go on with after an assignment, in this order
   saving: null,     // category being saved for the selected payee
   payments: {},     // the single payments last shown: {of, list, all}
+  picking: null,    // {key, payment, from, to, name, found} while words are picked for a payee
   changed: null,    // key of the payee whose category was changed last
   everyone: false,  // the list shows every payee, not only open ones
   adding: null,     // {name, type} while a category is created
@@ -603,6 +604,8 @@ function assignForm(payee, shown) {
   const { categories, payees, own_account: ownAccount } = app.data;
   const fitting = categories.filter((category) => category.name !== ownAccount &&
     (category.direction === "any" || category.direction === payee.direction));
+  if (app.picking && app.picking.key !== payee.key) app.picking = null;
+  const { picking } = app;
   const assign = async (category, type) => {
     if (app.saving) return;
     // Show the choice at once; saving it takes a moment.
@@ -610,9 +613,18 @@ function assignForm(payee, shown) {
     Object.assign(app, { saving: category, adding: null });
     toast("");
     draw();
-    const result = await call("assign", payee.key, category, type);
+    const result = picking
+      ? await call("assign_words", payee.key, pickedWords(picking), picking.name, category, type)
+      : await call("assign", payee.key, category, type);
     app.saving = null;
     if (result.error) { app.adding = draft; return draw(); }
+    if (picking) {
+      // Stay with the payee while other payments are left under its name.
+      const left = payee.count > picking.found.count - picking.found.others.reduce((sum, other) => sum + other.count, 0);
+      Object.assign(app, { picking: null, payee: left ? payee.key : result.key, changed: payee.key, queue: [...app.queue, result.key] });
+      await refresh();
+      return toast(result.message, true);
+    }
     const place = shown.indexOf(payee.key);
     Object.assign(app, { payee: null, changed: payee.key, after: [...shown.slice(place + 1), ...shown.slice(0, place)] });
     await refresh();
@@ -625,28 +637,96 @@ function assignForm(payee, shown) {
     h("div", { class: "facts" },
       h("p", {}, `${plural(payee.count, "payment")} ${payee.direction === "income" ? "received" : "made"}, ${payee.amount} in total.`),
       !payee.open && h("div", { class: "row" }, h("p", {}, "Current category: ", h("strong", {}, payee.category)),
-        payee.assigned && button("Remove this category", "link", () => change("unassign", payee.key), "unassign")),
+        payee.assigned && button(payee.chosen ? "Remove the words and the category" : "Remove this category", "link", () => change("unassign", payee.key), "unassign")),
       payee.broad && h("div", {}, h("p", {}, `This category comes from your earlier choice for all “${payee.broad}” payments. You can choose another one for this payee, or remove the earlier choice.`),
         button(`Remove the choice for all “${payee.broad}” payments`, "link", () => change("unassign", payee.key), "unassign")),
+      payee.chosen && h("p", {}, `You have selected the words “${payee.key.split("|")[1]}” for these payments.`),
+      !picking && h("p", { class: "small" }, "Wrong name, or payments that need different categories? ", button("Change the payee", "link", () => { app.picking = { key: payee.key, payment: 0, from: null, to: null, name: "", found: null }; app.adding = null; toast(""); draw(); }, "change-payee")),
       payee.unclear && h("p", {}, "The statement does not say who received this money. The category applies only to payments with this reference.")),
-    paymentList(payee),
-    h("p", { class: "saving", role: "status" }, app.saving && `Saving “${app.saving}” for ${payee.name} …`),
-    app.adding && categoryForm("Create and assign", (name, type) => assign(name, type), payee.direction),
-    h("h3", {}, payee.direction === "income" ? "Categories for money received" : "Categories for spending"),
-    payee.direction === "income" && h("p", { class: "direction" },
-      `This is money you received from ${payee.name}, so the spending categories are not offered.${payees.some((other) => other.direction === "expense" && other.name === payee.name) ? " Your payments to this payee are listed separately." : ""}`),
-    h("div", { class: "chips" },
-      fitting.map((category) => button(category.name, "button", () => assign(category.name), `chip-${category.name}`,
-        { ...pressed(category.name === (app.saving || payee.category)), "aria-disabled": app.saving ? "true" : null })),
-      !app.adding && button("New category", "button dashed", () => startAdding(payee.direction))),
-    categories.some((category) => category.name === ownAccount) && h("div", { style: "margin-top: 14px" },
-      button("Own account, not spending", "link", () => assign(ownAccount))),
-    !payee.unclear && h("p", { class: "hint" }, `The category applies to all past and future payments ${payee.direction === "income" ? "from" : "to"} ${payee.name}. It is stored in your private categories on this computer.`),
+    picking ? wordsForm(payee) : paymentList(payee),
+    picking && !(picking.found && picking.found.count) ? [] : categoryChoice(),
   ];
+
+  function categoryChoice() {
+    const name = picking ? picking.name || picking.found.name : payee.name;
+    return [
+      h("p", { class: "saving", role: "status" }, app.saving && `Saving “${app.saving}” for ${name} …`),
+      app.adding && categoryForm("Create and assign", (category, type) => assign(category, type), payee.direction),
+      h("h3", {}, payee.direction === "income" ? "Categories for money received" : "Categories for spending"),
+      payee.direction === "income" && h("p", { class: "direction" },
+        `This is money you received from ${name}, so the spending categories are not offered.${payees.some((other) => other.direction === "expense" && other.name === payee.name) ? " Your payments to this payee are listed separately." : ""}`),
+      h("div", { class: "chips" },
+        fitting.map((category) => button(category.name, "button", () => assign(category.name), `chip-${category.name}`,
+          { ...pressed(category.name === (app.saving || payee.category)), "aria-disabled": app.saving ? "true" : null })),
+        !app.adding && button("New category", "button dashed", () => startAdding(payee.direction))),
+      categories.some((category) => category.name === ownAccount) && h("div", { style: "margin-top: 14px" },
+        button("Own account, not spending", "link", () => assign(ownAccount))),
+      picking
+        ? h("p", { class: "hint" }, "Select a category to save. The name and the category apply to all past and future payments with these words. They are stored in your private categories on this computer.")
+        : !payee.unclear && h("p", { class: "hint" }, `The category applies to all past and future payments ${payee.direction === "income" ? "from" : "to"} ${payee.name}. It is stored in your private categories on this computer.`),
+    ];
+  }
 }
 
-/* The single payments of a payee. They are loaded when the payee is shown. */
-function paymentList(payee) {
+// --- Words that identify payments, picked from one of them
+
+const wordsOf = (text) => text.split(/\s+/).filter(Boolean);
+const pickedWords = ({ text, from, to }) => wordsOf(text).slice(from, to + 1).join(" ");
+
+/* The first click picks a word, the second one extends the choice up to there. */
+async function pickWord(index) {
+  const { picking } = app;
+  if (picking.from === null || picking.from !== picking.to) picking.from = picking.to = index;
+  else if (picking.from === index) picking.from = picking.to = null;
+  else [picking.from, picking.to] = [Math.min(picking.from, index), Math.max(picking.to, index)];
+  Object.assign(picking, { found: null, name: "" });
+  app.adding = null;
+  draw();
+  if (picking.from === null) return;
+  const words = pickedWords(picking);
+  const found = await call("find_payments", picking.key, words);
+  if (app.picking !== picking || picking.from === null || pickedWords(picking) !== words || found.error) return;
+  Object.assign(picking, { found, name: found.name });
+  draw();
+}
+
+function wordsForm(payee) {
+  const { picking } = app;
+  const list = loadPayments(payee);
+  if (!list) return h("p", { class: "muted small" }, "Loading the payments …");
+  // Payments with the same text offer the same words.
+  const payments = list.filter((payment, index) => list.findIndex((other) => other.text === payment.text) === index);
+  picking.text = payments[picking.payment].text;
+  const select = payments.length > 1 && h("select", { key: "pick-payment", onchange: (event) => { Object.assign(picking, { payment: Number(event.target.value), from: null, to: null, found: null }); draw(); } },
+    payments.map((payment, index) => h("option", { value: index }, `${payment.date}, ${payment.amount}, ${payment.text}`)));
+  if (select) select.value = picking.payment;
+  const { found } = picking;
+  return h("div", { class: "words" },
+    h("div", { class: "row between" }, h("h3", {}, "Select the words that identify these payments"),
+      button("Cancel", "link", () => { app.picking = null; draw(); }, "cancel-words")),
+    h("p", {}, "Choose words that every payment of this kind contains, for example its purpose. Avoid dates and invoice numbers, because they change. For several words, select the first and the last one."),
+    select && h("label", {}, h("span", { class: "label" }, "Payment"), select),
+    h("div", { class: "pick", role: "group", "aria-label": "Words of the payment" }, wordsOf(picking.text).map((word, index) => /[\p{L}\p{N}]/u.test(word)
+      ? button(word, "word", () => pickWord(index), `word-${index}`, pressed(picking.from !== null && index >= picking.from && index <= picking.to))
+      : h("span", { class: "muted" }, word))),
+    h("div", { role: "status" }, found && (found.count
+      ? h("p", {}, h("strong", {}, `${plural(found.count, "payment")} found, ${found.amount} in total`))
+      : h("p", { class: "warn" }, "No payment can be identified by these words. Please select others."))),
+    found && found.others.length > 0 && h("p", { class: "warn" },
+      `This includes payments of other payees: ${found.others.slice(0, FIRST_PAYMENTS).map((other) => `${other.name} (${other.count})`).join(", ")}${found.others.length > FIRST_PAYMENTS ? " and more" : ""}. Select more words if they do not belong here.`),
+    found && found.count > 0 && [
+      paymentRows(found.payments.slice(0, FIRST_PAYMENTS), "Payments found"),
+      found.count > FIRST_PAYMENTS && h("p", { class: "muted small" }, `And ${found.count - FIRST_PAYMENTS} more.`),
+      h("label", { class: "payee-name" }, h("span", { class: "label" }, "Name shown in the app"),
+        h("input", { type: "text", key: "payee-name", maxlength: 60, value: picking.name, oninput: (event) => { picking.name = event.target.value; } })),
+    ]);
+}
+
+const paymentRows = (list, label) => h("ul", { "aria-label": label }, list.map((payment) => h("li", { class: "payment" },
+  h("span", { class: "muted" }, payment.date), h("span", { class: "anywhere" }, payment.text), h("span", { class: "amount" }, payment.amount))));
+
+/* The single payments of a payee, or null while they are loaded. */
+function loadPayments(payee) {
   const of = `${payee.key} ${payee.count} ${payee.amount}`;
   if (app.payments.of !== of) {
     app.payments = { of, list: null, all: false };
@@ -656,11 +736,15 @@ function paymentList(payee) {
       if (app.page === "Payees") draw();
     });
   }
-  const { list, all } = app.payments;
+  return app.payments.list;
+}
+
+function paymentList(payee) {
+  const list = loadPayments(payee);
+  const { all } = app.payments;
   if (!list) return h("p", { class: "muted small" }, "Loading the payments …");
   return h("div", { class: "single" },
-    h("ul", { "aria-label": `Payments: ${payee.name}` }, (all ? list : list.slice(0, FIRST_PAYMENTS)).map((payment) => h("li", { class: "payment" },
-      h("span", { class: "muted" }, payment.date), h("span", { class: "anywhere" }, payment.text), h("span", { class: "amount" }, payment.amount)))),
+    paymentRows(all ? list : list.slice(0, FIRST_PAYMENTS), `Payments: ${payee.name}`),
     !all && list.length > FIRST_PAYMENTS && button(`Show all ${list.length} payments`, "link", () => { app.payments.all = true; draw(); }, "all-payments"));
 }
 
