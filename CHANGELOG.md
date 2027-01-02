@@ -7,7 +7,7 @@ Notable changes to this project are documented here.
 ## [2.0.1] - 2027-01-02
 
 ### Added
-- Change the payee: select the words in a payment that identify it, for example its purpose. The app shows which payments contain these words before you save. Payments under one name, such as your own, can this way have different names and categories.
+- Change the payee: select the words in a payment that identify it, for example its purpose. Ctrl (Cmd on a Mac) adds single words, Shift all words in between. The app shows which payments contain these words before you save. Payments under one name, such as your own, can this way have different names and categories.
 
 ### Changed
 - Saving a category takes about a sixth of the time. Only the payments that the change can affect are categorized again, and the statements are not combined anew.

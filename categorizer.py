@@ -104,6 +104,24 @@ def _whole_word_pattern(phrase: str) -> re.Pattern:
     return re.compile(r"(?<![a-z0-9äöüß])" + re.escape(phrase) + r"(?![a-z0-9äöüß])")
 
 
+PARTS = " + "  # between words of a payment that are not next to each other
+
+
+def payee_words(entry: dict) -> str:
+    """
+    The words that identify a payee of the private file, as its rule uses
+    them. Words the user has picked can have several parts ('miete + berlin'),
+    which must all appear, in any order.
+    """
+    text = normalize(entry.get("match"))
+    parts = text.split(PARTS) if entry.get("chosen") is True else [text]
+    return PARTS.join(part for part in map(loosen, parts) if part)
+
+
+def _all_parts_pattern(parts: list[str]) -> re.Pattern:
+    return re.compile("^" + "".join(f"(?=.*{_whole_word_pattern(part).pattern})" for part in parts))
+
+
 def _contains_pattern(keyword: str) -> re.Pattern:
     return re.compile(re.escape(keyword))
 
@@ -310,7 +328,8 @@ class RuleSet:
 
         'match' must appear in the description as whole words, ignoring
         punctuation. Longer matches are tried first. Words the user has
-        picked from a payment ("chosen": true) come before all others.
+        picked from a payment ("chosen": true) come before all others. They
+        can have several parts, see payee_words.
         """
         entries = private.get("payees", [])
         if not isinstance(entries, list):
@@ -321,7 +340,7 @@ class RuleSet:
             where = f"Private rules, payee #{index}"
             if not isinstance(entry, dict):
                 raise RuleConfigError(f"{where}: must be an object")
-            phrase = loosen(normalize(entry.get("match")))
+            phrase = payee_words(entry)
             if not phrase:
                 raise RuleConfigError(f"{where}: 'match' is missing or empty")
             name = former_names.get(entry.get("category"), entry.get("category"))
@@ -334,8 +353,11 @@ class RuleSet:
                 )
             if entry.get("chosen") is True:
                 chosen.add((phrase, direction))
-            pattern = _whole_word_pattern(phrase)
-            rules.append(Rule(categories[name], direction, phrase, "private", pattern, pattern, phrase))
+            parts = phrase.split(PARTS)
+            pattern = _whole_word_pattern(phrase) if len(parts) == 1 else _all_parts_pattern(parts)
+            rules.append(
+                Rule(categories[name], direction, phrase, "private", pattern, pattern, max(parts, key=len))
+            )
 
         # A rule for a payment provider ('klarna bank') comes after the shops.
         from payees import is_no_payee

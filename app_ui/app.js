@@ -34,7 +34,7 @@ const app = {
   after: [],        // keys to go on with after an assignment, in this order
   saving: null,     // category being saved for the selected payee
   payments: {},     // the single payments last shown: {of, list, all}
-  picking: null,    // {key, payment, from, to, name, found} while words are picked for a payee
+  picking: null,    // {key, payment, picked, last, name, renamed, found} while words are picked for a payee
   changed: null,    // key of the payee whose category was changed last
   everyone: false,  // the list shows every payee, not only open ones
   adding: null,     // {name, type} while a category is created
@@ -640,8 +640,8 @@ function assignForm(payee, shown) {
         payee.assigned && button(payee.chosen ? "Remove the words and the category" : "Remove this category", "link", () => change("unassign", payee.key), "unassign")),
       payee.broad && h("div", {}, h("p", {}, `This category comes from your earlier choice for all “${payee.broad}” payments. You can choose another one for this payee, or remove the earlier choice.`),
         button(`Remove the choice for all “${payee.broad}” payments`, "link", () => change("unassign", payee.key), "unassign")),
-      payee.chosen && h("p", {}, `You have selected the words “${payee.key.split("|")[1]}” for these payments.`),
-      !picking && h("p", { class: "small" }, "Wrong name, or payments that need different categories? ", button("Change the payee", "link", () => { app.picking = { key: payee.key, payment: 0, from: null, to: null, name: "", found: null }; app.adding = null; toast(""); draw(); }, "change-payee")),
+      payee.chosen && h("p", {}, `You have selected the words ${payee.key.split("|")[1].split(" + ").map((words) => `“${words}”`).join(" and ")} for these payments.`),
+      !picking && h("p", { class: "small" }, "Wrong name, or payments that need different categories? ", button("Change the payee", "link", () => { app.picking = { key: payee.key, payment: 0, picked: new Set(), last: null, name: "", renamed: false, found: null }; app.adding = null; toast(""); draw(); }, "change-payee")),
       payee.unclear && h("p", {}, "The statement does not say who received this money. The category applies only to payments with this reference.")),
     picking ? wordsForm(payee) : paymentList(payee),
     picking && !(picking.found && picking.found.count) ? [] : categoryChoice(),
@@ -671,22 +671,46 @@ function assignForm(payee, shown) {
 // --- Words that identify payments, picked from one of them
 
 const wordsOf = (text) => text.split(/\s+/).filter(Boolean);
-const pickedWords = ({ text, from, to }) => wordsOf(text).slice(from, to + 1).join(" ");
+const isWord = (text) => /[\p{L}\p{N}]/u.test(text);
+const ADD_KEY = /^Mac/.test(navigator.platform) ? "Cmd" : "Ctrl";
 
-/* The first click picks a word, the second one extends the choice up to there. */
-async function pickWord(index) {
+/* The selected words. Words next to each other are one item of the list. */
+function pickedWords({ text, picked }) {
+  const groups = [];
+  let open = false;
+  wordsOf(text).forEach((word, index) => {
+    if (!isWord(word)) return; // a dash or slash between two words
+    if (!picked.has(index)) open = false;
+    else if (open) groups[groups.length - 1] += ` ${word}`;
+    else { groups.push(word); open = true; }
+  });
+  return groups;
+}
+
+/* A click selects one word. Ctrl or Cmd adds or removes it, Shift adds all words up to it. */
+async function pickWord(index, event) {
   const { picking } = app;
-  if (picking.from === null || picking.from !== picking.to) picking.from = picking.to = index;
-  else if (picking.from === index) picking.from = picking.to = null;
-  else [picking.from, picking.to] = [Math.min(picking.from, index), Math.max(picking.to, index)];
-  Object.assign(picking, { found: null, name: "" });
+  const { picked, last } = picking;
+  if (event.shiftKey && last !== null) {
+    wordsOf(picking.text).forEach((word, i) => {
+      if (isWord(word) && i >= Math.min(last, index) && i <= Math.max(last, index)) picked.add(i);
+    });
+  } else if (event.ctrlKey || event.metaKey) {
+    if (!picked.delete(index)) picked.add(index);
+  } else {
+    picked.clear();
+    picked.add(index);
+  }
+  picking.last = picked.has(index) ? index : picked.size ? Math.max(...picked) : null;
+  picking.found = null;
   app.adding = null;
   draw();
-  if (picking.from === null) return;
+  if (!picked.size) return;
   const words = pickedWords(picking);
   const found = await call("find_payments", picking.key, words);
-  if (app.picking !== picking || picking.from === null || pickedWords(picking) !== words || found.error) return;
-  Object.assign(picking, { found, name: found.name });
+  if (app.picking !== picking || pickedWords(picking).join("|") !== words.join("|") || found.error) return;
+  picking.found = found;
+  if (!picking.renamed) picking.name = found.name;
   draw();
 }
 
@@ -697,17 +721,18 @@ function wordsForm(payee) {
   // Payments with the same text offer the same words.
   const payments = list.filter((payment, index) => list.findIndex((other) => other.text === payment.text) === index);
   picking.text = payments[picking.payment].text;
-  const select = payments.length > 1 && h("select", { key: "pick-payment", onchange: (event) => { Object.assign(picking, { payment: Number(event.target.value), from: null, to: null, found: null }); draw(); } },
+  const select = payments.length > 1 && h("select", { key: "pick-payment", onchange: (event) => { Object.assign(picking, { payment: Number(event.target.value), picked: new Set(), last: null, found: null }); draw(); } },
     payments.map((payment, index) => h("option", { value: index }, `${payment.date}, ${payment.amount}, ${payment.text}`)));
   if (select) select.value = picking.payment;
   const { found } = picking;
   return h("div", { class: "words" },
     h("div", { class: "row between" }, h("h3", {}, "Select the words that identify these payments"),
       button("Cancel", "link", () => { app.picking = null; draw(); }, "cancel-words")),
-    h("p", {}, "Choose words that every payment of this kind contains, for example its purpose. Avoid dates and invoice numbers, because they change. For several words, select the first and the last one."),
+    h("p", {}, "Choose words that every payment of this kind contains, for example its purpose. Avoid dates and invoice numbers, because they change."),
+    h("p", {}, "Click a word to select it. Hold ", h("strong", {}, ADD_KEY), " and click to add or remove a word. Hold ", h("strong", {}, "Shift"), " and click to add all words in between."),
     select && h("label", {}, h("span", { class: "label" }, "Payment"), select),
-    h("div", { class: "pick", role: "group", "aria-label": "Words of the payment" }, wordsOf(picking.text).map((word, index) => /[\p{L}\p{N}]/u.test(word)
-      ? button(word, "word", () => pickWord(index), `word-${index}`, pressed(picking.from !== null && index >= picking.from && index <= picking.to))
+    h("div", { class: "pick", role: "group", "aria-label": "Words of the payment" }, wordsOf(picking.text).map((word, index) => isWord(word)
+      ? button(word, "word", (event) => pickWord(index, event), `word-${index}`, pressed(picking.picked.has(index)))
       : h("span", { class: "muted" }, word))),
     h("div", { role: "status" }, found && (found.count
       ? h("p", {}, h("strong", {}, `${plural(found.count, "payment")} found, ${found.amount} in total`))
@@ -718,7 +743,7 @@ function wordsForm(payee) {
       paymentRows(found.payments.slice(0, FIRST_PAYMENTS), "Payments found"),
       found.count > FIRST_PAYMENTS && h("p", { class: "muted small" }, `And ${found.count - FIRST_PAYMENTS} more.`),
       h("label", { class: "payee-name" }, h("span", { class: "label" }, "Name shown in the app"),
-        h("input", { type: "text", key: "payee-name", maxlength: 60, value: picking.name, oninput: (event) => { picking.name = event.target.value; } })),
+        h("input", { type: "text", key: "payee-name", maxlength: 60, value: picking.name, oninput: (event) => { picking.name = event.target.value; picking.renamed = true; } })),
     ]);
 }
 

@@ -199,7 +199,7 @@ footer { margin-top: auto; padding-top: 16px; padding-bottom: 16px; border-top: 
 .words .warn { color: var(--warning); font-weight: 600; }
 .words .payment { padding: 8px 0; border-bottom: 1px solid var(--line); }
 .pick { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.word { min-height: 44px; min-width: 44px; padding: 4px 12px; border: 1px solid var(--slate); border-radius: 8px; background: #ffffff; color: var(--ink); font: inherit; max-width: 100%; word-break: break-word; cursor: pointer; }
+.word { min-height: 44px; min-width: 44px; padding: 4px 12px; border: 1px solid var(--slate); border-radius: 8px; background: #ffffff; color: var(--ink); font: inherit; max-width: 100%; word-break: break-word; cursor: pointer; -webkit-user-select: none; user-select: none; }
 .word[aria-pressed="true"] { background: var(--slate); color: #ffffff; }
 .payee-name { display: block; max-width: 420px; }
 .saving { min-height: 26px; margin: 0 0 8px; font-weight: 600; }
