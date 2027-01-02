@@ -309,13 +309,14 @@ class RuleSet:
              "category": "Groceries", "direction": "expense"}
 
         'match' must appear in the description as whole words, ignoring
-        punctuation. Longer matches are tried first.
+        punctuation. Longer matches are tried first. Words the user has
+        picked from a payment ("chosen": true) come before all others.
         """
         entries = private.get("payees", [])
         if not isinstance(entries, list):
             raise RuleConfigError("Private rules: 'payees' must be a list")
 
-        rules = []
+        rules, chosen = [], set()
         for index, entry in enumerate(entries, start=1):
             where = f"Private rules, payee #{index}"
             if not isinstance(entry, dict):
@@ -331,13 +332,19 @@ class RuleSet:
                 raise RuleConfigError(
                     f"{where} ('{phrase}'): direction must be one of {sorted(DIRECTIONS)}"
                 )
+            if entry.get("chosen") is True:
+                chosen.add((phrase, direction))
             pattern = _whole_word_pattern(phrase)
             rules.append(Rule(categories[name], direction, phrase, "private", pattern, pattern, phrase))
 
         # A rule for a payment provider ('klarna bank') comes after the shops.
         from payees import is_no_payee
 
-        return sorted(rules, key=lambda rule: (is_no_payee(rule.keyword), -len(rule.keyword)))
+        def order(rule):
+            first = (rule.keyword, rule.direction) in chosen
+            return not first, not first and is_no_payee(rule.keyword), -len(rule.keyword)
+
+        return sorted(rules, key=order)
 
     @staticmethod
     def _private_rules(private: dict, categories: dict[str, Category], former_names: dict) -> list[Rule]:

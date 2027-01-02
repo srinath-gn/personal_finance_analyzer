@@ -699,6 +699,15 @@ class AccountTests(unittest.TestCase):
         fresh = Workspace(self.folder / "data", PUBLIC_RULES, today=self.workspace.today)
         pd.testing.assert_frame_equal(quick, fresh.ledger.transactions)
 
+    def test_words_picked_for_a_payee_win_over_a_transfer(self):
+        self.add("a", 3, [(5, "Überweisung Max Mustermann Haushalt", -90.0), (9, "Überweisung Max Mustermann Urlaub", -60.0)])
+        self.add("b", 3, [(6, "Gutschrift Max Mustermann Haushalt", 90.0), (9, "Gutschrift Max Mustermann Urlaub", 60.0)], account=SAVINGS)
+        self.assertEqual(self.figures(), ("€0.00", "€0.00"))
+        self.workspace.assign_words("expense|max mustermann", "Urlaub", "Holidays", "Dining")
+        self.assertEqual(self.figures(), ("€0.00", "€60.00"))
+        self.workspace.undo()
+        self.assertEqual(self.figures(), ("€0.00", "€0.00"))
+
     def test_missing_statement_of_one_account(self):
         for month in (1, 2, 3):
             self.add(f"a{month}", month, [(5, "EDEKA", -1.0)])
@@ -780,6 +789,61 @@ class CategoryChangeTests(ExampleCase):
                 pd.testing.assert_frame_equal(quick.transactions, fresh.ledger.transactions)
                 self.assertEqual(workspace.payees(), fresh.payees())
                 self.assertEqual(workspace.view("Year", None), fresh.view("Year", None))
+
+    def test_words_picked_by_the_user_split_a_payee(self):
+        """One name in three kinds of payments, which need three categories."""
+        record = json.loads(json.dumps(next(iter(self.workspace.store.records.values()))))
+        month = f"{record['month']:02d}.{record['year']}"
+        record.update(id="one-name", transactions=[
+            [f"01.{month}", "Dauerauftrag Alex Beispiel Miete Wohnung Nr. 12", -950.0],
+            [f"02.{month}", "Überweisung Alex Beispiel Sparplan Depot 4711", -200.0],
+            [f"03.{month}", "Überweisung ALEX BEISPIEL Sparplan-Depot 4712", -250.0],
+            [f"04.{month}", "Überweisung Alex Beispiel Ausgleich Urlaub", -80.0],
+            [f"05.{month}", "Gutschrift Alex Beispiel Sparplan Depot", 20.0],
+            [f"06.{month}", "Kartenzahlung Lidl sagt Danke Depot", -30.0],
+        ])
+        workspace = self.workspace
+        workspace.store.remove_all()
+        workspace.store.restore(record)
+        key = "expense|alex beispiel"
+        self.assertEqual(self.payee("Alex Beispiel")["count"], 4)
+
+        found = workspace.find_payments(key, "Sparplan-Depot")
+        self.assertEqual((found["count"], found["name"], found["others"]), (2, "Sparplan-Depot", []))
+        self.assertEqual(workspace.find_payments(key, "Depot")["others"], [{"name": "Lidl", "count": 1}])
+        self.assertFalse(workspace.private_rules_file.exists())
+
+        # An assigned name must not win against the picked words, which are shorter.
+        workspace.assign(key, "Shopping")
+        self.assertEqual(workspace.assign_words(key, "Miete", "Rent", "Housing")["key"], "expense|miete")
+        workspace.assign_words(key, "sparplan depot", "", "Savings plan", "neutral")
+        self.assertEqual(
+            {(p["name"], p["direction"]): (p["category"], p["count"], p["chosen"]) for p in workspace.payees()["payees"]},
+            {
+                ("Rent", "expense"): ("Housing", 1, True),
+                ("Sparplan Depot", "expense"): ("Savings plan", 2, True),
+                ("Alex Beispiel", "expense"): ("Shopping", 1, False),
+                ("Alex Beispiel", "income"): ("Refunds & Reimbursements", 1, False),
+                ("Lidl", "expense"): ("Groceries", 1, False),
+            },
+        )
+
+        workspace.assign("expense|miete", "Utilities & Telecom")  # the words stay picked
+        self.assertTrue(self.payee("Rent")["chosen"])
+        workspace.assign_words("expense|miete", "Miete Wohnung", "Flat", "Housing")  # other words replace them
+        self.assertEqual(
+            [p["match"] for p in self.saved_rules()["payees"]], ["alex beispiel", "sparplan depot", "miete wohnung"]
+        )
+        workspace.undo()
+        self.assertEqual(self.payee("Rent")["category"], "Utilities & Telecom")
+        workspace.unassign("expense|miete")
+        self.assertEqual(self.payee("Alex Beispiel")["count"], 2)
+
+        for words, name in (("  // ", ""), ("Ausgleich", "x" * 61)):
+            with self.assertRaises(ChangeError):
+                workspace.assign_words(key, words, name, "Housing")
+        with self.assertRaises(ChangeError):
+            workspace.assign_words(key, "not printed anywhere", "", "Housing")
 
     def test_assigning_again_replaces_the_first_choice(self):
         key = self.payee("Hofladen Meier")["key"]

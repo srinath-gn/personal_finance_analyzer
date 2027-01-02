@@ -12,7 +12,10 @@ Notable changes to this project are documented here.
 ### Changed
 - Statements stored by an earlier version have no account. They can be added again and are replaced; the app asks for it when it matters.
 
-## [2.0.1] - 2026-12-31
+## [2.0.1] - 2027-01-02
+
+### Added
+- Change the payee: select the words in a payment that identify it, for example its purpose. The app shows which payments contain these words before you save. Payments under one name, such as your own, can this way have different names and categories.
 
 ### Changed
 - Saving a category takes about a sixth of the time. Only the payments that the change can affect are categorized again, and the statements are not combined anew.

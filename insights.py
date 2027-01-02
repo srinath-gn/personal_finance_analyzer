@@ -249,10 +249,13 @@ def with_rules(ledger, rules, payee_names=None, own_account="Transfers"):
 
 
 def add_payees(transactions, payees, payee_names):
-    """Add the columns Payee, Match, Unclear, Assigned and Broad."""
+    """
+    Add the columns Payee, Match, Unclear, Assigned, Chosen and Broad.
+    `payee_names` is {matched words: (name, whether the user picked the words)}.
+    """
     names = [payee.name for payee in payees]
     matches = [payee.match for payee in payees]
-    assigned, broad = set(), {}
+    assigned, chosen, broad = set(), set(), {}
 
     # A payee the user has assigned keeps the name and words of that rule.
     for index, matched_by, keyword in zip(
@@ -262,16 +265,20 @@ def add_payees(transactions, payees, payee_names):
             continue
         # A rule for a payment provider, a city or the bank of a cash machine
         # gives the category, but does not hide who was paid.
-        if keyword != matches[index] and (is_no_payee(keyword) or names[index] == CASH_NAME):
+        name, picked = payee_names[keyword]
+        if not picked and keyword != matches[index] and (is_no_payee(keyword) or names[index] == CASH_NAME):
             broad[index] = keyword
         else:
-            names[index], matches[index] = payee_names[keyword], keyword
+            names[index], matches[index] = name, keyword
             assigned.add(index)
+            if picked:
+                chosen.add(index)
 
     transactions["Payee"] = names
     transactions["Match"] = matches
     transactions["Unclear"] = [payee.unclear for payee in payees]
     transactions["Assigned"] = [i in assigned for i in range(len(payees))]
+    transactions["Chosen"] = [i in chosen for i in range(len(payees))]
     transactions["Broad"] = [broad.get(i, "") for i in range(len(payees))]
 
 
@@ -627,8 +634,10 @@ def _payee_list(ledger):
             "category": label_category(category),
             "open": category == OTHER,
             "assigned": bool(rows["Assigned"].iloc[0]),
+            # The user has picked the words that identify the payments.
+            "chosen": bool(rows["Chosen"].iloc[0]),
             # The statement prints no payee for this payment.
-            "unclear": bool(rows["Unclear"].iloc[0]) and not is_no_payee(match),
+            "unclear": bool(rows["Unclear"].iloc[0]) and not rows["Chosen"].iloc[0] and not is_no_payee(match),
             # Words of an earlier choice for all payments of a provider or city.
             "broad": next((words for words in rows["Broad"] if words), ""),
         })
@@ -641,7 +650,11 @@ def payee_payments(ledger, payee_key):
     rows = ledger.transactions
     if rows.empty:
         return []
-    rows = rows[(rows["Direction"] == direction) & (rows["Match"] == match)]
+    return payment_rows(rows[(rows["Direction"] == direction) & (rows["Match"] == match)])
+
+
+def payment_rows(rows):
+    """Date, text and amount of single payments, newest first."""
     found = [
         ((year, month, str(day)[:2]), text, eur(amount))
         for year, month, day, text, amount in zip(
@@ -653,6 +666,26 @@ def payee_payments(ledger, payee_key):
         {"date": f"{day}.{month:02d}.{year}", "text": text, "amount": amount}
         for (year, month, day), text, amount in found
     ]
+
+
+def payments_with(ledger, rules, direction, words, payee_key):
+    """
+    The payments that a rule for these words would decide, and which of them
+    now belong to another payee than `payee_key`.
+    """
+    rows = ledger.transactions
+    rows = rows[rows["Direction"] == direction]
+    results = [rules.classify(text, amount) for text, amount in zip(rows["Description"], rows["Amount"])]
+    rows = rows[[r.matched_by == "private" and r.matched_keyword == words for r in results]]
+    others = rows[rows["Match"] != payee_key.split("|", 1)[1]]
+    return {
+        "count": len(rows),
+        "amount": eur(float(rows["Abs_Amount"].sum())),
+        "payments": payment_rows(rows),
+        "others": [
+            {"name": name, "count": int(count)} for name, count in others["Payee"].value_counts().items()
+        ],
+    }
 
 
 def category_type(category):

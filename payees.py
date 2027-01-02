@@ -327,6 +327,13 @@ def _display(text, words):
     return re.sub(r"[^\W\d_]+", tidy, printed)
 
 
+def display_name(words):
+    """Words picked from a description, written like the name of a payee."""
+    text = re.sub(r"\s+", " ", str(words or "")).strip()
+    found = [(m.group(), m.start(), m.end()) for m in WORD.finditer(text.lower())]
+    return _display(text, found) if found and len(text.lower()) == len(text) else text
+
+
 def name_payees(descriptions):
     """
     One Payee per description.
