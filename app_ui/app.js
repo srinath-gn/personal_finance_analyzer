@@ -11,6 +11,7 @@ const COLOURS = ["var(--slate)", "var(--accent)", "var(--purple)", "var(--accent
 const REST_COLOUR = "var(--lavender)";
 const FIRST_PAYEES = 10;
 const FIRST_PAYMENTS = 5;
+const FIRST_LABELS = 6;
 const NO_CATEGORY = "No category";
 const TYPES = { fixed: "Fixed cost", flexible: "Flexible spending", neutral: "Not spending", income: "Income" };
 const THEMES = {
@@ -364,7 +365,7 @@ async function addDropped(transfer) {
 // --- Statements
 
 function statementsPage() {
-  const { rows, missing } = app.data;
+  const { rows, missing, accounts, without_account: old } = app.data;
   const { batch } = app;
   const failed = batch ? batch.failed : [];
   const title = batch && failed.length ? `Statements processed: ${batch.read} of ${batch.total}` : `Statements: ${rows.length}`;
@@ -373,8 +374,11 @@ function statementsPage() {
     ...failed.map((file) => card(file.label, file.text)),
     ...missing.length ? [card(
       missing.length === 1 ? `Missing statement: ${missing[0].name}` : `Missing statements: ${missing.length}`,
-      `${missing.map((month) => `${month.name} ${month.year}`).join(", ")}. Please add the original PDF to complete the period.`,
+      `${missing.map(missingName).join(", ")}. Please add the original PDF to complete the period.${missing.some((month) => month.account) ? " If an account had no payments in a month, nothing is missing." : ""}`,
       button(missing.length === 1 ? `Add the ${missing[0].name} PDF` : "Add statements", "button plain", () => openPanel({ kind: "add", month: missing.length === 1 ? missing[0].name : null })))] : [],
+    ...old.length ? [card(`Account not known: ${plural(old.length, "statement")}`,
+      `${old.slice(0, FIRST_LABELS).join(", ")}${old.length > FIRST_LABELS ? ` and ${old.length - FIRST_LABELS} more` : ""}. An earlier version of the app read these statements and did not store the account. Please add the PDFs again, so that every account is counted correctly.`,
+      button("Add the PDFs again", "button plain", () => openPanel({ kind: "add" }), "add-again"))] : [],
     ...differing.map((row) => card(`${row.label}: difference of ${row.difference}`,
       "The payments do not match the closing balance. One line may have been read incorrectly.",
       button("Compare with the PDF", "button plain", () => openStatement(row.id), `compare-${row.id}`))),
@@ -384,9 +388,13 @@ function statementsPage() {
     h("p", { class: "drop-hint pad" }, "To add more statements, drag PDFs or a folder into this window."),
     h("main", { class: "body pad columns" },
       h("ul", {}, rows.map(statementRow), failed.map(failedRow)),
-      h("div", {}, cards, h("p", { class: "muted small" }, "Your original files are not changed."))),
+      h("div", {}, cards,
+        accounts.length > 1 && h("p", { class: "small" }, `${accounts.length} accounts are added together: ${accounts.join(", ")}.`),
+        h("p", { class: "muted small" }, "Your original files are not changed."))),
   ];
 }
+
+const missingName = (month) => `${month.name} ${month.year}${month.account ? ` (${month.account})` : ""}`;
 
 const card = (title, text, action) =>
   h("section", { class: "card" }, h("h2", {}, title), h("p", { class: "anywhere" }, text), action);
@@ -404,7 +412,7 @@ function statementRow(row) {
     button("Details", "link", () => openStatement(row.id), `details-${row.id}`, { "aria-label": `Details of ${row.name}` }),
     button("Remove", "link", () => { app.batch = null; change("remove_statement", row.id); }, `remove-${row.id}`, { "aria-label": `Remove ${row.name}` }),
     row.not_used && h("span", { class: "why muted small" },
-      `${row.not_used[0].toUpperCase()}${row.not_used.slice(1)}. Each day is counted once, and one account can be analysed in this version.`));
+      `${row.not_used[0].toUpperCase()}${row.not_used.slice(1)}. Each day of an account is counted once.${row.no_account ? " This statement prints no account number, so the app takes it for the same account as the other statements of this bank." : ""}`));
 }
 
 function failedRow(file) {
@@ -464,6 +472,7 @@ function partsBar(view) {
         part.percent !== null && h("span", { class: "share" }, `${part.percent}%`),
         h("div", { class: "what" }, part.name)))),
     h("p", { class: "foot" },
+      view.accounts.length > 1 && `Added together: ${view.accounts.join(", ")}. `,
       `Shares of income (${view.income}). Fixed costs are categories marked as fixed, standing orders and recurring direct debits. ${view.neutral}`),
   ];
 }
@@ -488,7 +497,7 @@ function monthTile(tile) {
 
 function alertCard(alert) {
   const action = {
-    missing: () => openPanel({ kind: "add", month: alert.title.split(": ")[1] }),
+    missing: () => openPanel({ kind: "add", month: alert.name }),
     partial: () => openPanel({ kind: "add" }),
     balance: () => openStatement(alert.statement),
     disagree: () => go("Statements"),
@@ -909,10 +918,10 @@ function addPanel() {
         button("Choose PDFs", "button primary", () => choose("choose_pdfs"), "panel-pdfs"),
         button("Choose a folder", "button", () => choose("choose_folder"), "panel-folder"))),
     h("h3", {}, "Available statements"),
-    h("ul", {}, h("li", {}, used.length ? used.map((row) => row.label).join(", ") : "None yet"),
+    h("ul", {}, h("li", {}, used.length ? [...new Set(used.map((row) => row.label))].join(", ") : "None yet"),
       statements.missing.length > 0 && h("li", {}, h("strong", {}, "Missing"), h("br"),
-        statements.missing.map((item) => `${item.name} ${item.year}`).join(", "))),
-    h("p", { class: "muted small" }, "A month that is added twice is counted once."),
+        statements.missing.map(missingName).join(", "))),
+    h("p", { class: "muted small" }, "Add the statements of all your accounts. A statement that is added twice is counted once."),
   ]];
 }
 

@@ -38,7 +38,7 @@ APP_NAME = "Finance Analyzer"
 FORMAT_VERSION = 1
 # Raised when PDFs are read better. A statement read by an older version can
 # then be added again and is replaced.
-READER_VERSION = 2
+READER_VERSION = 3
 
 
 class StatementError(ValueError):
@@ -148,6 +148,17 @@ def masked_layout(path, reason):
     return "\n".join(parts)
 
 
+def account_of(path, lines):
+    """The account of a statement, looked for with both PDF libraries."""
+    account = bank_parsers.find_account(lines)
+    if account is None:
+        try:
+            account = bank_parsers.find_account(bank_parsers.read_pdf_lines_again(path))
+        except Exception:
+            logging.info("No account was found with the second PDF library.", exc_info=True)
+    return account
+
+
 def read_statement(path):
     """
     Read one statement PDF and return its record, a dict ready for JSON.
@@ -225,6 +236,7 @@ def read_statement(path):
         "name": name,
         "path": None,
         "bank": bank_parsers.SUPPORTED_BANKS[parser.bank],
+        "account": account_of(path, lines),
         "month": month_year[0],
         "year": month_year[1],
         "period": [day.isoformat() for day in period] if period else None,
@@ -277,6 +289,66 @@ def settle_period(record):
     if (record["year"], record["month"]) == (year, month):
         return record
     return {**record, "month": month, "year": year}
+
+
+def balances_connect(first, second):
+    """Whether one statement continues the other or shares a balance with it."""
+    def same(a, b):
+        return bool(a) and b is not None and abs(a - b) < 0.005  # 0.00 says nothing
+
+    return (
+        same(first["closing"], second["opening"]) or same(second["closing"], first["opening"])
+        or same(first["opening"], second["opening"]) or same(first["closing"], second["closing"])
+    )
+
+
+def group_accounts(records):
+    """
+    {statement id: account}. An account is its IBAN, or the bank and account
+    number when no IBAN is printed.
+
+    Statements without either, for example those stored by version 2.0,
+    are taken as one account per bank. It is the same as a known account of
+    that bank when their balances connect.
+    """
+    ibans = {r["account"] for r in records if len(r.get("account") or "") == 22}
+    accounts, unknown = {}, {}
+    for record in records:
+        account = record.get("account")
+        if not account:
+            unknown.setdefault(record["bank"], []).append(record)
+            continue
+        if account not in ibans:
+            # The same account can print its IBAN on other statements.
+            same = {r["account"] for r in records
+                    if r["bank"] == record["bank"] and r.get("account") in ibans and r["account"].endswith(account)}
+            account = same.pop() if len(same) == 1 else f"{record['bank']} {account}"
+        accounts[record["id"]] = account
+
+    for bank, group in unknown.items():
+        connected = {
+            accounts[other["id"]] for other in records
+            if other["bank"] == bank and other["id"] in accounts
+            and any(balances_connect(other, record) for record in group)
+        }
+        account = connected.pop() if len(connected) == 1 else bank
+        accounts.update({record["id"]: account for record in group})
+    return accounts
+
+
+def account_labels(records, accounts):
+    """{account: name to show}, for example 'ING ··5432'. Never the whole IBAN."""
+    banks = {}
+    for record in sorted(records, key=lambda r: (r["year"], r["month"])):
+        banks[accounts[record["id"]]] = record["bank"]  # the latest name of the bank
+
+    def label(account, digits):
+        number = account.split(" ")[-1]
+        return f"{banks[account]} ··{number[-digits:]}" if number[-4:].isdigit() else banks[account]
+
+    short = {account: label(account, 4) for account in banks}
+    names = list(short.values())
+    return {a: name if names.count(name) == 1 else label(a, 10) for a, name in short.items()}
 
 
 class StatementStore:

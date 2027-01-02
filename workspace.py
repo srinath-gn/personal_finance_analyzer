@@ -72,13 +72,14 @@ class Workspace:
 
         self.rules_error = None
         previous = self._rules
-        payee_names = {}
+        payee_names, own_account = {}, OWN_ACCOUNT
         try:
             self._rules = RuleSet.from_files(self.public_rules_file, self.private_rules_file)
             payee_names = {
                 payee_words(p): (p.get("name") or p["match"], p.get("chosen") is True)
                 for p in self._private().get("payees", [])
             }
+            own_account = self._renamed().get(OWN_ACCOUNT, OWN_ACCOUNT)
         except (RuleConfigError, ChangeError) as error:
             # A typing error in a file edited by hand must not hide the
             # statements: continue with the public rules and say why.
@@ -87,9 +88,9 @@ class Workspace:
         if previous and self.store.records:
             self._rules.reuse_results(previous)
         if self._ledger_revision == self.store.revision:
-            self._ledger = insights.with_rules(self._ledger, self._rules, payee_names)
+            self._ledger = insights.with_rules(self._ledger, self._rules, payee_names, own_account)
         else:
-            self._ledger = insights.build_ledger(self.store, self._rules, payee_names)
+            self._ledger = insights.build_ledger(self.store, self._rules, payee_names, own_account)
             self._ledger_revision = self.store.revision
         self._cache_key = key
 
@@ -136,13 +137,26 @@ class Workspace:
             ledger = self.ledger
             rows = [self._statement_row(record, ledger) for record in self.store.records.values()]
             rows.sort(key=lambda row: (row["sort"], row["name"]))
+            missing = [(m, "") for m in ledger.missing(self.today())]
             return {
                 "rows": rows,
                 "missing": [
-                    {"month": insights.month_key(m), "name": insights.MONTHS[m[1] - 1], "year": m[0]}
-                    for m in ledger.missing(self.today())
+                    {"month": insights.month_key(m), "name": insights.MONTHS[m[1] - 1], "year": m[0], "account": account}
+                    for m, account in sorted(missing + ledger.missing_accounts(self.today()))
                 ],
+                "accounts": [account.label for account in ledger.accounts] if ledger.labels else [],
+                "without_account": self._without_account(ledger, rows),
             }
+
+    def _without_account(self, ledger, rows):
+        """
+        The months of statements stored before the app read the account, when
+        it matters: another account is known, or a statement was left out.
+        """
+        old = [row for row in rows if "account" not in self.store.records[row["id"]]]
+        if not ledger.labels and not any(row["not_used"] for row in old):
+            return []
+        return [row["label"] for row in old]
 
     def _statement_row(self, record, ledger):
         months = sorted(ledger.used.get(record["id"], []))
@@ -154,13 +168,14 @@ class Workspace:
         return {
             "id": record["id"],
             "name": record["name"],
-            "bank": record["bank"],
+            "bank": ledger.labels.get(record["id"], record["bank"]),
             "label": label,
             "sort": insights.month_key(first),
             "count": len(record["transactions"]),
             "balance": record["balance"],
             "difference": insights.eur(abs(record["difference"])) if record["difference"] else "",
             "not_used": ledger.not_used.get(record["id"], ""),
+            "no_account": record.get("account", "") is None,  # none is printed
         }
 
     def statement_detail(self, statement_id):
@@ -170,7 +185,7 @@ class Workspace:
         return {
             "id": statement_id,
             "name": record["name"],
-            "bank": record["bank"],
+            "bank": self.ledger.labels.get(statement_id, record["bank"]),
             "balance": record["balance"],
             "opening": eur(record["opening"]) if record["opening"] is not None else None,
             "closing": eur(record["closing"]) if record["closing"] is not None else None,

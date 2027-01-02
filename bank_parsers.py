@@ -1259,6 +1259,26 @@ def letterhead_text(pages, footer_lines=8):
     return "\n".join(part for part in (header, footer) if part)
 
 
+# 'DE' and 20 digits, printed in groups of any size.
+GERMAN_IBAN = re.compile(r"\bDE(?:\s?\d){20}", re.IGNORECASE)
+ACCOUNT_NUMBER = re.compile(
+    r"konto\s?-?\s?(?:nummer|nr\.?)\s*:?\s*(\d{4,10}(?: \d{2}(?![\d.]))?)(?!\d)", re.IGNORECASE
+)
+
+
+def find_account(pages):
+    """
+    The IBAN of the account a statement belongs to, else its account number,
+    else None. Only the letterhead counts: payments name other accounts.
+    """
+    header, _ = letterhead_parts(pages)
+    iban = GERMAN_IBAN.search(header)
+    if iban:
+        return re.sub(r"\s", "", iban.group()).upper()
+    number = ACCOUNT_NUMBER.search(header)
+    return re.sub(r"\s", "", number.group(1)).zfill(10)[-10:] if number else None
+
+
 def detect_statement_bank(pages):
     """
     The bank family of a statement, or None.

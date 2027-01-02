@@ -35,6 +35,7 @@ Both read the same banks and use the same category rules.
 
 - **Add statements:** drag PDFs or a whole folder into the window, in any order and from any [supported bank](#supported-banks).
 - **Check the result:** each statement is compared with its own closing balance. Unreadable files, differences and missing months are listed.
+- **Combine several accounts:** statements of all your accounts are added together. Transfers between them count neither as income nor as spending ([how they are recognised](#transfers-between-your-own-accounts)).
 - **See insights:** savings, fixed costs, flexible spending and categories for a month, a quarter or a year.
 - **Assign categories:** choose a category for a payee once, and it applies to all past and future months. Change or remove a wrong category at any time. Create, rename and delete categories. The last change can be undone.
 - **Choose the colours:** Lavender, Navy or Graphite.
@@ -75,9 +76,21 @@ The app keeps the payments it has read, not the PDFs. Your PDFs are neither copi
 
 Categories you assign are saved in `private_categories.json`. The app started from the source code uses the same file as the command line tools (`rules/private_categories.json`). The downloaded app uses the data folder above: to keep the rules you already have, copy your file there. Before each change, the app saves the previous version as `private_categories.backup.json`.
 
+### Transfers between your own accounts
+
+With statements of two or more accounts, the app looks for money that only moved between them. A payment is such a transfer when it names the IBAN of another account you have added, or when the same amount arrives on another of your accounts within five days **and** one of these is true:
+
+- one of the two is already a transfer by the category rules, for example "Umbuchung";
+- both name the same person, and neither is a card payment, direct debit or payment to a company.
+
+The same amount alone is not enough. If a transfer is not recognised, open the payee and select **Own account, not spending**. A category you have chosen is never changed.
+
+Statements added with version 2.0 were stored without their account. The app asks you to add these PDFs again when that matters.
+
 ### Limits of this version
 
-- One bank account. When two statements cover the same days, for example from two accounts, only one of them is used, and the app says which.
+- The app recognises accounts by the IBAN or account number in the statement. Two accounts at the same bank whose statements print neither cannot be told apart: when they cover the same days, only one is used, and the app says which.
+- The year-end review on the command line still expects the statements of one account.
 - No export. Use the command line tools for CSV files and charts.
 
 ## Example report from the command line
@@ -714,6 +727,7 @@ personal_finance_analyzer/
 ├── workspace.py               # statements, categories and undo
 ├── statement_store.py         # statements stored for the app
 ├── insights.py                # figures of each period
+├── own_transfers.py           # transfers between own accounts
 ├── payees.py                  # payee names from descriptions
 ├── example_statements.py      # made-up statement PDFs
 ├── packaging/                 # builds the Windows and Mac app

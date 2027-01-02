@@ -4,6 +4,14 @@ Notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added
+- The desktop app adds the statements of several bank accounts together. Before, only one statement counted when two accounts had one for the same month, so the totals were too low. Accounts are recognised by the IBAN or account number in the statement.
+- Transfers between your own accounts are recognised on both statements and count neither as income nor as spending.
+- With several accounts, the app shows which accounts a period contains and which account has a missing statement.
+
+### Changed
+- Statements stored by an earlier version have no account. They can be added again and are replaced; the app asks for it when it matters.
+
 ## [2.0.1] - 2027-01-02
 
 ### Added
